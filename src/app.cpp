@@ -1,4 +1,5 @@
 #include "app.h"
+#include "i18n.h"
 #include "json.h"
 #include <gdiplus.h>
 #include <commoncontrols.h>
@@ -171,6 +172,7 @@ void LoadSettings() {
     static const char* kHeightMode[] = {"Max", "Three", "Min"};
     static const char* kDock[] = {"LeftTop", "LeftCenter", "LeftBottom", "RightTop", "RightCenter", "RightBottom"};
     static const char* kTheme[] = {"Light", "Dark", "System"};
+    static const char* kLanguage[] = {"Chinese", "English"};
     Settings& s = g_app.settings;
     string raw;
     if (ReadFileUtf8(GetDataDir() + L"\\settings.json", raw)) {
@@ -187,6 +189,7 @@ void LoadSettings() {
             s.showTrayIcon = j.Find("ShowTrayIcon") ? j.Find("ShowTrayIcon")->AsBool(s.showTrayIcon) : s.showTrayIcon;
             s.keepItemAfterDragOut = j.Find("KeepItemAfterDragOut") ? j.Find("KeepItemAfterDragOut")->AsBool(s.keepItemAfterDragOut) : s.keepItemAfterDragOut;
             s.theme = ParseEnum(j.Find("Theme"), kTheme, 3, s.theme);
+            s.language = ParseEnum(j.Find("Language"), kLanguage, 2, s.language);
             const Json* lastCheck = j.Find("LastUpdateCheck");
             if (lastCheck && lastCheck->type == Json::Type::String)
                 s.lastUpdateCheck = _strtoi64(lastCheck->str.c_str(), nullptr, 10);
@@ -200,6 +203,7 @@ void SaveSettings() {
     static const char* kHeightMode[] = {"Max", "Three", "Min"};
     static const char* kDock[] = {"LeftTop", "LeftCenter", "LeftBottom", "RightTop", "RightCenter", "RightBottom"};
     static const char* kTheme[] = {"Light", "Dark", "System"};
+    static const char* kLanguage[] = {"Chinese", "English"};
     const Settings& s = g_app.settings;
     Json j = Json::Object();
     j.obj.emplace_back("ShelfHeightMode", Json::String(kHeightMode[static_cast<int>(s.heightMode)]));
@@ -213,6 +217,7 @@ void SaveSettings() {
     j.obj.emplace_back("ShowTrayIcon", Json::Bool(s.showTrayIcon));
     j.obj.emplace_back("KeepItemAfterDragOut", Json::Bool(s.keepItemAfterDragOut));
     j.obj.emplace_back("Theme", Json::String(kTheme[static_cast<int>(s.theme)]));
+    j.obj.emplace_back("Language", Json::String(kLanguage[static_cast<int>(s.language)]));
     j.obj.emplace_back("LastUpdateCheck", Json::String(std::to_string(s.lastUpdateCheck)));
     string out;
     JsonEmit(out, j);
@@ -408,11 +413,11 @@ void TrayDestroy() {
 
 void TrayShowMenu(POINT pt) {
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, g_app.shelfVisible ? MF_STRING : MF_GRAYED, IDM_TRAY_HIDE, L"隐藏暂存区");
-    AppendMenuW(menu, g_app.shelfVisible ? MF_GRAYED : MF_STRING, IDM_TRAY_SHOW, L"显示暂存区");
+    AppendMenuW(menu, g_app.shelfVisible ? MF_STRING : MF_GRAYED, IDM_TRAY_HIDE, Tr(StrId::TrayHideShelf));
+    AppendMenuW(menu, g_app.shelfVisible ? MF_GRAYED : MF_STRING, IDM_TRAY_SHOW, Tr(StrId::TrayShowShelf));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, IDM_TRAY_SETTINGS, L"设置...");
-    AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, L"退出");
+    AppendMenuW(menu, MF_STRING, IDM_TRAY_SETTINGS, Tr(StrId::TraySettings));
+    AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, Tr(StrId::TrayExit));
     // 临时显示 1x1 屏幕外宿主窗口，确保托盘菜单可获得前台并随外部点击关闭
     SetWindowPos(g_app.hwndHost, HWND_TOPMOST, -10, -10, 1, 1, SWP_SHOWWINDOW);
     SetForegroundWindow(g_app.hwndHost);
@@ -627,13 +632,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     LoadItems();
 
     if (!CreateHostWindow() || !RegisterShelfWindowClass() || !CreateShelfWindow()) {
-        MessageBoxW(nullptr, L"初始化窗口失败", L"Yoink For Windows", MB_ICONERROR);
+        MessageBoxW(nullptr, Tr(StrId::ErrInitWindow), L"Yoink For Windows", MB_ICONERROR);
         return 1;
     }
     PruneMissingItems();
     TrayInit();
     if (!StartDragWatcher()) {
-        MessageBoxW(nullptr, L"启动全局拖拽监听失败，请关闭其他同类工具后重试。", L"Yoink For Windows", MB_ICONWARNING);
+        MessageBoxW(nullptr, Tr(StrId::ErrDragWatcher), L"Yoink For Windows", MB_ICONWARNING);
     }
     StartThumbnailLoader();
     g_app.lastSystemDark = IsDarkThemeActive();

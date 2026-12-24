@@ -1,4 +1,5 @@
 #include "app.h"
+#include "i18n.h"
 #include "json.h"
 #include <winhttp.h>
 #include <atomic>
@@ -258,29 +259,27 @@ void OnUpdateResult(UpdateResult result, bool manual) {
     switch (result) {
         case UpdateResult::UpToDate:
             if (manual) {
-                wstring msg = wstring(L"当前已是最新版本 (") + APP_VERSION_W + L")。";
-                MessageBoxW(owner, msg.c_str(), L"检查更新", MB_OK | MB_ICONINFORMATION);
+                wstring msg = TrFmt(StrId::MsgUpToDateFmt, APP_VERSION_W);
+                MessageBoxW(owner, msg.c_str(), Tr(StrId::CheckUpdate), MB_OK | MB_ICONINFORMATION);
             }
             break;
         case UpdateResult::CheckFailed:
             if (manual)
-                MessageBoxW(owner, L"检查更新失败，请确认网络连接后重试。",
-                            L"检查更新", MB_OK | MB_ICONWARNING);
+                MessageBoxW(owner, Tr(StrId::MsgCheckFailed),
+                            Tr(StrId::CheckUpdate), MB_OK | MB_ICONWARNING);
             else
                 DebugLog("Auto update check failed");
             break;
         case UpdateResult::Available: {
-            wstring msg = L"发现新版本 " + g_updateInfo.version + L"\r\n是否立即下载并自动更新？";
-            if (MessageBoxW(owner, msg.c_str(), L"发现新版本", MB_YESNO | MB_ICONINFORMATION) == IDYES)
+            wstring msg = TrFmt(StrId::MsgNewVersionFmt, g_updateInfo.version);
+            if (MessageBoxW(owner, msg.c_str(), Tr(StrId::MsgNewVersionTitle), MB_YESNO | MB_ICONINFORMATION) == IDYES)
                 ApplyAvailableUpdate();
             break;
         }
         case UpdateResult::ApplyFailed:
         case UpdateResult::NoPermission: {
-            wstring msg = (result == UpdateResult::NoPermission)
-                ? L"当前安装目录不可写，无法自动替换程序。\r\n已打开下载页面，请手动下载并覆盖安装。"
-                : L"自动更新失败，已恢复原程序。\r\n已打开下载页面，请手动下载并覆盖安装。";
-            MessageBoxW(owner, msg.c_str(), L"更新失败", MB_OK | MB_ICONWARNING);
+            wstring msg = Tr(result == UpdateResult::NoPermission ? StrId::MsgNoPermission : StrId::MsgApplyFailed);
+            MessageBoxW(owner, msg.c_str(), Tr(StrId::MsgUpdateFailedTitle), MB_OK | MB_ICONWARNING);
             OpenReleasePage();
             break;
         }
@@ -363,8 +362,8 @@ static DWORD WINAPI ApplyUpdateThread(LPVOID) {
         CloseHandle(pi.hProcess);
     } else {
         MessageBoxW(g_app.hwndSettings ? g_app.hwndSettings : g_app.hwndHost,
-                    L"更新已完成，但自动重启失败，请手动重新启动程序。",
-                    L"更新完成", MB_OK | MB_ICONINFORMATION);
+                    Tr(StrId::MsgRestartFailed),
+                    Tr(StrId::MsgUpdateDoneTitle), MB_OK | MB_ICONINFORMATION);
     }
     if (g_app.hwndHost && IsWindow(g_app.hwndHost))
         PostMessageW(g_app.hwndHost, WM_CLOSE, 0, 0);

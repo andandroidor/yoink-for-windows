@@ -1,4 +1,5 @@
 #include "app.h"
+#include "i18n.h"
 #include <gdiplus.h>
 #include <algorithm>
 #include <cstring>
@@ -19,7 +20,22 @@ static HBITMAP g_donateBmp = nullptr;
 static int g_donateW = 300, g_donateH = 300;
 static HBITMAP LoadDonateBitmap(int& width, int& height);
 static bool g_updateChecking = false;
-static wstring g_updateStatus = L"点击「检查更新」获取最新版本";
+enum class UpdateStatusKind { Prompt, Checking, UpToDate, Available, CheckFailed, ApplyFailed, NoPermission };
+static UpdateStatusKind g_updateStatusKind = UpdateStatusKind::Prompt;
+static wstring g_updateStatusVersion;
+static wstring g_updateStatus;
+
+static void RebuildUpdateStatus() {
+    switch (g_updateStatusKind) {
+        case UpdateStatusKind::Prompt:       g_updateStatus = Tr(StrId::StatusPrompt); break;
+        case UpdateStatusKind::Checking:     g_updateStatus = Tr(StrId::StatusChecking); break;
+        case UpdateStatusKind::UpToDate:     g_updateStatus = Tr(StrId::StatusUpToDate); break;
+        case UpdateStatusKind::Available:    g_updateStatus = TrFmt(StrId::StatusAvailableFmt, g_updateStatusVersion); break;
+        case UpdateStatusKind::CheckFailed:  g_updateStatus = Tr(StrId::StatusCheckFailed); break;
+        case UpdateStatusKind::ApplyFailed:  g_updateStatus = Tr(StrId::StatusApplyFailed); break;
+        case UpdateStatusKind::NoPermission: g_updateStatus = Tr(StrId::StatusNoPermission); break;
+    }
+}
 
 struct SettingsColors {
     COLORREF windowBg, tabText, tabSelected, text, sectionText, hintText, accent, border;
@@ -168,6 +184,45 @@ static void RefreshAllSettingsUI(HWND dlg) {
                  RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
 }
 
+static void SetComboStrings(HWND dlg, UINT id, const std::vector<const wchar_t*>& items) {
+    HWND cb = GetDlgItem(dlg, id);
+    if (!cb) return;
+    int sel = static_cast<int>(SendMessageW(cb, CB_GETCURSEL, 0, 0));
+    SendMessageW(cb, CB_RESETCONTENT, 0, 0);
+    for (const wchar_t* t : items)
+        SendMessageW(cb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t));
+    if (sel >= 0 && sel < static_cast<int>(items.size()))
+        SendMessageW(cb, CB_SETCURSEL, sel, 0);
+}
+
+// 切换语言后即时更新窗口标题、下拉项、复选框、按钮与状态文字
+static void RefreshLanguageUI(HWND dlg) {
+    SetWindowTextW(dlg, Tr(StrId::SettingsTitle));
+    for (int i = 0; i < 3; ++i) {
+        HWND btn = GetDlgItem(dlg, IDC_TAB0 + i);
+        if (btn) SetWindowTextW(btn, Tr(static_cast<StrId>(static_cast<int>(StrId::TabGeneral) + i)));
+    }
+    SetComboStrings(dlg, IDC_THEME, {Tr(StrId::ThemeLight), Tr(StrId::ThemeDark), Tr(StrId::ThemeSystem)});
+    SetComboStrings(dlg, IDC_LANGUAGE, {Tr(StrId::LanguageChinese), Tr(StrId::LanguageEnglish)});
+    SetComboStrings(dlg, IDC_HEIGHT_MODE, {Tr(StrId::HeightMax), Tr(StrId::HeightThree), Tr(StrId::HeightMin)});
+    SetComboStrings(dlg, IDC_DOCK_EDGE, {
+        Tr(StrId::DockLeftTop), Tr(StrId::DockLeftCenter), Tr(StrId::DockLeftBottom),
+        Tr(StrId::DockRightTop), Tr(StrId::DockRightCenter), Tr(StrId::DockRightBottom)});
+    struct { UINT id; StrId str; } checks[] = {
+        {IDC_RUN_AT_LOGIN, StrId::RunAtLogin},
+        {IDC_TRAY_ICON, StrId::ShowTrayIcon},
+        {IDC_KEEP_AFTER, StrId::KeepAfterDragOut},
+        {IDC_GROUP_FILES, StrId::GroupMultipleFiles},
+    };
+    for (const auto& c : checks) {
+        if (HWND cb = GetDlgItem(dlg, c.id)) SetWindowTextW(cb, Tr(c.str));
+    }
+    if (HWND btn = GetDlgItem(dlg, IDC_CHECK_UPDATE))
+        SetWindowTextW(btn, Tr(g_updateChecking ? StrId::CheckingButton : StrId::CheckUpdate));
+    RebuildUpdateStatus();
+    RefreshAllSettingsUI(dlg);
+}
+
 static void AddCombo(HWND parent, UINT id, int y, const wchar_t* const* items, int count, int sel, int tab) {
     // Win32 组合框的创建高度决定下拉列表高度；控件本体由系统自动调整为单行
     int dropHeight = 24 + count * 22;
@@ -222,7 +277,9 @@ static int SliderVal(HWND dlg, UINT id) {
 
 static void ApplyControls(HWND dlg) {
     Settings& s = g_app.settings;
+    Language prevLanguage = s.language;
     s.theme = static_cast<ThemeMode>(ComboSel(dlg, IDC_THEME));
+    s.language = static_cast<Language>(ComboSel(dlg, IDC_LANGUAGE));
     s.runAtLogin = CheckVal(dlg, IDC_RUN_AT_LOGIN);
     s.showTrayIcon = CheckVal(dlg, IDC_TRAY_ICON);
     s.heightMode = static_cast<ShelfHeightMode>(ComboSel(dlg, IDC_HEIGHT_MODE));
@@ -232,7 +289,8 @@ static void ApplyControls(HWND dlg) {
     s.keepItemAfterDragOut = CheckVal(dlg, IDC_KEEP_AFTER);
     s.groupMultipleFiles = CheckVal(dlg, IDC_GROUP_FILES);
     OnSettingsChanged();
-    RefreshAllSettingsUI(dlg);
+    if (prevLanguage != s.language) RefreshLanguageUI(dlg);
+    else RefreshAllSettingsUI(dlg);
 }
 
 static void SwitchTab(HWND dlg, int tab) {
@@ -251,31 +309,34 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
     SettingsColors sc = GetSettingsColors();
     switch (msg) {
         case WM_CREATE: {
-            static const wchar_t* themes[] = {L"白天模式", L"夜间模式", L"跟随系统"};
-            static const wchar_t* heightModes[] = {L"最大（撑满工作区）", L"3 个", L"最小（1 个）"};
-            static const wchar_t* docks[] = {
-                L"屏幕左侧，偏上", L"屏幕左侧，居中", L"屏幕左侧，偏下",
-                L"屏幕右侧，偏上", L"屏幕右侧，居中", L"屏幕右侧，偏下"};
-            const wchar_t* tabLabels[] = {L"通用", L"暂存区", L"关于"};
+            const wchar_t* themes[] = {Tr(StrId::ThemeLight), Tr(StrId::ThemeDark), Tr(StrId::ThemeSystem)};
+            const wchar_t* languages[] = {Tr(StrId::LanguageChinese), Tr(StrId::LanguageEnglish)};
+            const wchar_t* heightModes[] = {Tr(StrId::HeightMax), Tr(StrId::HeightThree), Tr(StrId::HeightMin)};
+            const wchar_t* docks[] = {
+                Tr(StrId::DockLeftTop), Tr(StrId::DockLeftCenter), Tr(StrId::DockLeftBottom),
+                Tr(StrId::DockRightTop), Tr(StrId::DockRightCenter), Tr(StrId::DockRightBottom)};
+            const wchar_t* tabLabels[] = {Tr(StrId::TabGeneral), Tr(StrId::TabShelf), Tr(StrId::TabAbout)};
             for (int i = 0; i < 3; ++i)
                 AddCtrl(dlg, L"BUTTON", tabLabels[i], BS_OWNERDRAW | WS_TABSTOP,
                         16, 16 + i * 42, 110, 36, IDC_TAB0 + i, -1);
 
-            AddCombo(dlg, IDC_THEME, 48, themes, 3, static_cast<int>(g_app.settings.theme), 0);
-            AddCheck(dlg, IDC_RUN_AT_LOGIN, 92, L"开机启动", g_app.settings.runAtLogin, 0);
-            AddCheck(dlg, IDC_TRAY_ICON, 122, L"显示托盘图标", g_app.settings.showTrayIcon, 0);
+            AddCombo(dlg, IDC_THEME, 38, themes, 3, static_cast<int>(g_app.settings.theme), 0);
+            AddCombo(dlg, IDC_LANGUAGE, 96, languages, 2, static_cast<int>(g_app.settings.language), 0);
+            AddCheck(dlg, IDC_RUN_AT_LOGIN, 140, Tr(StrId::RunAtLogin), g_app.settings.runAtLogin, 0);
+            AddCheck(dlg, IDC_TRAY_ICON, 170, Tr(StrId::ShowTrayIcon), g_app.settings.showTrayIcon, 0);
 
             AddCombo(dlg, IDC_HEIGHT_MODE, 40, heightModes, 3, static_cast<int>(g_app.settings.heightMode), 1);
             AddCombo(dlg, IDC_DOCK_EDGE, 94, docks, 6, static_cast<int>(g_app.settings.dock), 1);
             AddSlider(dlg, IDC_WIDTH_SLIDER, 150, 100, 360, g_app.settings.shelfWidth, 1);
             AddSlider(dlg, IDC_MARGIN_SLIDER, 208, 0, 100, g_app.settings.screenEdgeMargin, 1);
-            AddCheck(dlg, IDC_KEEP_AFTER, 248, L"从暂存区移出后保留条目（不勾选则开始拖拽时就移除）",
+            AddCheck(dlg, IDC_KEEP_AFTER, 248, Tr(StrId::KeepAfterDragOut),
                      g_app.settings.keepItemAfterDragOut, 1);
-            AddCheck(dlg, IDC_GROUP_FILES, 278, L"多个文件合并为一组", g_app.settings.groupMultipleFiles, 1);
+            AddCheck(dlg, IDC_GROUP_FILES, 278, Tr(StrId::GroupMultipleFiles), g_app.settings.groupMultipleFiles, 1);
 
-            HWND upd = AddCtrl(dlg, L"BUTTON", L"检查更新", BS_PUSHBUTTON | WS_TABSTOP,
-                               345, 198, 110, 28, IDC_CHECK_UPDATE, 2);
+            HWND upd = AddCtrl(dlg, L"BUTTON", Tr(StrId::CheckUpdate), BS_PUSHBUTTON | WS_TABSTOP,
+                               310, 198, 180, 28, IDC_CHECK_UPDATE, 2);
             SubclassDarkControl(upd, 2);
+            RebuildUpdateStatus();
             SwitchTab(dlg, 0);
             return 0;
         }
@@ -292,7 +353,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
             HBRUSH sepBrush = CreateSolidBrush(sc.border);
             FillRect(dc, &sep, sepBrush);
             DeleteObject(sepBrush);
-            DrawTextAt(dc, L"设置", 12, 0, 200, TITLE_H, g_fontTab, sc.text);
+            DrawTextAt(dc, Tr(StrId::SettingsTitle), 12, 0, 200, TITLE_H, g_fontTab, sc.text);
             RECT cr = TitleCloseRect(rc.right);
             if (g_titleCloseHover) {
                 HBRUSH hb = CreateSolidBrush(RGB(232, 17, 35));
@@ -318,15 +379,16 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
             FillRect(dc, &vsep, GetBgBrush(sc.border));
 
             if (g_activeTab == 0) {
-                DrawTextAt(dc, L"显示样式", 162, 28, 300, 20, g_fontLabel, sc.sectionText);
+                DrawTextAt(dc, Tr(StrId::SectionAppearance), 162, 18, 300, 20, g_fontLabel, sc.sectionText);
+                DrawTextAt(dc, Tr(StrId::LabelLanguage), 162, 76, 300, 20, g_fontLabel, sc.sectionText);
             } else if (g_activeTab == 1) {
-                DrawTextAt(dc, L"暂存区高度", 162, 22, 300, 18, g_fontLabel, sc.sectionText);
-                DrawTextAt(dc, L"出现位置", 162, 76, 300, 18, g_fontLabel, sc.sectionText);
-                DrawTextAt(dc, L"暂存区宽度", 162, 130, 260, 20, g_fontLabel, sc.sectionText);
+                DrawTextAt(dc, Tr(StrId::SectionShelfHeight), 162, 22, 300, 18, g_fontLabel, sc.sectionText);
+                DrawTextAt(dc, Tr(StrId::SectionPosition), 162, 76, 300, 18, g_fontLabel, sc.sectionText);
+                DrawTextAt(dc, Tr(StrId::SectionShelfWidth), 162, 130, 260, 20, g_fontLabel, sc.sectionText);
                 wchar_t buf[32];
                 swprintf_s(buf, L"%d px", SliderVal(dlg, IDC_WIDTH_SLIDER));
                 DrawTextAt(dc, buf, 450, 130, 72, 20, g_fontLabel, sc.text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-                DrawTextAt(dc, L"暂存区距离屏幕边缘宽度", 162, 188, 300, 20, g_fontLabel, sc.sectionText);
+                DrawTextAt(dc, Tr(StrId::SectionEdgeMargin), 162, 188, 300, 20, g_fontLabel, sc.sectionText);
                 swprintf_s(buf, L"%d px", SliderVal(dlg, IDC_MARGIN_SLIDER));
                 DrawTextAt(dc, buf, 450, 188, 72, 20, g_fontLabel, sc.text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             } else {
@@ -339,14 +401,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
                 }
                 DrawTextAt(dc, L"Yoink For Windows", 220, 136, 360, 26, g_fontName, sc.text,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                wchar_t verText[64];
-                swprintf_s(verText, L"版本 %s", APP_VERSION_W);
-                DrawTextAt(dc, verText, 220, 164, 360, 20, g_fontLabel, sc.sectionText,
+                wstring verText = TrFmt(StrId::VersionFmt, APP_VERSION_W);
+                DrawTextAt(dc, verText.c_str(), 220, 164, 360, 20, g_fontLabel, sc.sectionText,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 DrawTextAt(dc, g_updateStatus.c_str(), 220, 230, 360, 18, g_fontHint,
                            g_updateChecking ? sc.sectionText : sc.hintText,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                DrawTextAt(dc, L"援助开发者", 316, 252, 168, 22, g_fontLabel, sc.text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                DrawTextAt(dc, Tr(StrId::SupportDeveloper), 316, 252, 168, 22, g_fontLabel, sc.text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 if (g_donateBmp) {
                     HDC mem = CreateCompatibleDC(dc);
                     HGDIOBJ old = SelectObject(mem, g_donateBmp);
@@ -402,7 +463,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
             int idx = static_cast<int>(dis->CtlID - IDC_TAB0);
             if (idx < 0 || idx > 2) return FALSE;
             FillRect(dis->hDC, &dis->rcItem, GetBgBrush(sc.windowBg));
-            const wchar_t* labels[] = {L"通用", L"暂存区", L"关于"};
+            const wchar_t* labels[] = {Tr(StrId::TabGeneral), Tr(StrId::TabShelf), Tr(StrId::TabAbout)};
             DrawTextAt(dis->hDC, labels[idx], dis->rcItem.left + 10, dis->rcItem.top,
                        dis->rcItem.right - dis->rcItem.left - 10,
                        dis->rcItem.bottom - dis->rcItem.top - 2,
@@ -422,16 +483,20 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
             g_updateChecking = false;
             HWND btn = GetDlgItem(dlg, IDC_CHECK_UPDATE);
             if (btn) {
-                SetWindowTextW(btn, L"检查更新");
+                SetWindowTextW(btn, Tr(StrId::CheckUpdate));
                 EnableWindow(btn, TRUE);
             }
             switch (static_cast<UpdateResult>(wp)) {
-                case UpdateResult::UpToDate: g_updateStatus = L"已是最新版本"; break;
-                case UpdateResult::Available: g_updateStatus = L"发现新版本 " + g_updateInfo.version; break;
-                case UpdateResult::CheckFailed: g_updateStatus = L"检查失败，请检查网络连接"; break;
-                case UpdateResult::ApplyFailed: g_updateStatus = L"自动更新失败，已打开下载页"; break;
-                case UpdateResult::NoPermission: g_updateStatus = L"目录不可写，请手动下载安装"; break;
+                case UpdateResult::UpToDate: g_updateStatusKind = UpdateStatusKind::UpToDate; break;
+                case UpdateResult::Available:
+                    g_updateStatusKind = UpdateStatusKind::Available;
+                    g_updateStatusVersion = g_updateInfo.version;
+                    break;
+                case UpdateResult::CheckFailed: g_updateStatusKind = UpdateStatusKind::CheckFailed; break;
+                case UpdateResult::ApplyFailed: g_updateStatusKind = UpdateStatusKind::ApplyFailed; break;
+                case UpdateResult::NoPermission: g_updateStatusKind = UpdateStatusKind::NoPermission; break;
             }
+            RebuildUpdateStatus();
             InvalidateRect(dlg, nullptr, FALSE);
             return 0;
         }
@@ -448,10 +513,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
             if (id == IDC_CHECK_UPDATE) {
                 if (g_updateChecking) return 0;
                 g_updateChecking = true;
-                g_updateStatus = L"正在检查更新…";
+                g_updateStatusKind = UpdateStatusKind::Checking;
+                RebuildUpdateStatus();
                 HWND btn = GetDlgItem(dlg, IDC_CHECK_UPDATE);
                 if (btn) {
-                    SetWindowTextW(btn, L"检查中…");
+                    SetWindowTextW(btn, Tr(StrId::CheckingButton));
                     EnableWindow(btn, FALSE);
                 }
                 InvalidateRect(dlg, nullptr, FALSE);
@@ -499,7 +565,7 @@ void OpenSettingsWindow() {
     g_activeTab = 0;
     g_tabControls.clear();
     if (!g_donateBmp) g_donateBmp = LoadDonateBitmap(g_donateW, g_donateH);
-    g_app.hwndSettings = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, L"设置",
+    g_app.hwndSettings = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, Tr(StrId::SettingsTitle),
                                          WS_POPUP | WS_SYSMENU | WS_CLIPCHILDREN,
                                          0, 0, 660, 620, g_app.hwndHost, nullptr, g_app.hInst, nullptr);
     if (!g_app.hwndSettings) return;
@@ -583,7 +649,7 @@ void ShowDonateWindow() {
     if (!g_donateBmp) g_donateBmp = LoadDonateBitmap(g_donateW, g_donateH);
     int w = std::clamp(g_donateW, 200, 420);
     int h = std::clamp(g_donateH, 200, 520);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, L"援助开发者",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, Tr(StrId::SupportDeveloper),
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                                 0, 0, w, h, g_app.hwndSettings, nullptr, g_app.hInst, nullptr);
     if (!hwnd) return;

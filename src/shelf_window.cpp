@@ -1,4 +1,5 @@
 #include "app.h"
+#include "i18n.h"
 #include "../resource.h"
 #include <gdiplus.h>
 #include <algorithm>
@@ -348,7 +349,7 @@ static void PaintShelf(HDC dc) {
                 HGDIOBJ obf = SelectObject(mem, bf);
                 SetBkMode(mem, TRANSPARENT);
                 SetTextColor(mem, c.shelfTextDim);
-                DrawTextW(mem, L"文件", -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                DrawTextW(mem, Tr(StrId::BadgeFile), -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 SelectObject(mem, obf);
                 DeleteObject(bf);
             }
@@ -360,7 +361,7 @@ static void PaintShelf(HDC dc) {
         HGDIOBJ onf = SelectObject(mem, nf);
         SetBkMode(mem, TRANSPARENT);
         SetTextColor(mem, c.shelfText);
-        wstring shown = EllipsisMiddle(mem, item.displayName, tr.right - tr.left);
+        wstring shown = EllipsisMiddle(mem, ItemDisplayName(item), tr.right - tr.left);
         DrawTextW(mem, shown.c_str(), -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(mem, onf);
         DeleteObject(nf);
@@ -503,8 +504,7 @@ void ShelfAddPaths(const vector<wstring>& rawPaths) {
     if (g_app.settings.groupMultipleFiles) {
         ShelfItem group;
         group.paths = fresh;
-        group.displayName = fresh.size() == 1 ? FileNameOf(fresh[0])
-                                              : (std::to_wstring(fresh.size()) + L" 个项目");
+        group.displayName = fresh.size() == 1 ? FileNameOf(fresh[0]) : GroupDisplayName(fresh.size());
         added.push_back(std::move(group));
     } else {
         for (const auto& p : fresh) {
@@ -556,7 +556,7 @@ void PruneMissingItems() {
             item.paths = std::move(alive);
             item.displayName = item.paths.size() == 1
                 ? FileNameOf(item.paths[0])
-                : (std::to_wstring(item.paths.size()) + L" 个项目");
+                : GroupDisplayName(item.paths.size());
         }
         kept.push_back(std::move(item));
     }
@@ -674,17 +674,17 @@ void ShelfCopyFullPathToClipboard(int index) {
 }
 
 static bool PromptRename(const wstring& current, wstring& result) {
-    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"#32770", L"重命名",
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"#32770", Tr(StrId::RenameTitle),
                                WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, 360, 150,
                                g_app.hwndMain, nullptr, g_app.hInst, nullptr);
     if (!dlg) return false;
-    CreateWindowExW(0, L"STATIC", L"新名称：", WS_CHILD | WS_VISIBLE, 14, 16, 70, 22, dlg, nullptr, g_app.hInst, nullptr);
+    CreateWindowExW(0, L"STATIC", Tr(StrId::RenameNewName), WS_CHILD | WS_VISIBLE, 14, 16, 70, 22, dlg, nullptr, g_app.hInst, nullptr);
     HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", current.c_str(),
                                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 90, 14, 250, 24,
                                 dlg, reinterpret_cast<HMENU>(1), g_app.hInst, nullptr);
-    HWND ok = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+    HWND ok = CreateWindowExW(0, L"BUTTON", Tr(StrId::Ok), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
                               160, 56, 80, 26, dlg, reinterpret_cast<HMENU>(IDOK), g_app.hInst, nullptr);
-    HWND cancel = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE,
+    HWND cancel = CreateWindowExW(0, L"BUTTON", Tr(StrId::Cancel), WS_CHILD | WS_VISIBLE,
                                   250, 56, 80, 26, dlg, reinterpret_cast<HMENU>(IDCANCEL), g_app.hInst, nullptr);
     (void)ok; (void)cancel;
     RECT dr{}; GetWindowRect(dlg, &dr);
@@ -732,7 +732,7 @@ void ShelfRename(int index) {
         return;
     wstring newPath = parent + newName;
     if (!MoveFileW(oldPath.c_str(), newPath.c_str())) {
-        MessageBoxW(g_app.hwndMain, L"重命名失败", L"Yoink For Windows", MB_ICONWARNING);
+        MessageBoxW(g_app.hwndMain, Tr(StrId::RenameFailed), L"Yoink For Windows", MB_ICONWARNING);
         return;
     }
     item.paths[0] = NormalizePath(newPath);
@@ -832,14 +832,14 @@ void ShelfShowContextMenu(int index, POINT pt) {
     if (index < 0 || index >= static_cast<int>(g_app.items.size())) return;
     g_app.contextItem = index;
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, IDM_ITEM_OPEN, L"打开所在位置");
-    AppendMenuW(menu, MF_STRING, IDM_ITEM_COPY, L"复制");
+    AppendMenuW(menu, MF_STRING, IDM_ITEM_OPEN, Tr(StrId::MenuOpenLocation));
+    AppendMenuW(menu, MF_STRING, IDM_ITEM_COPY, Tr(StrId::MenuCopy));
     AppendMenuW(menu, g_app.items[index].paths.size() == 1 ? MF_STRING : MF_GRAYED,
-                IDM_ITEM_COPY_PATH, L"复制完整路径");
+                IDM_ITEM_COPY_PATH, Tr(StrId::MenuCopyPath));
     AppendMenuW(menu, g_app.items[index].paths.size() == 1 ? MF_STRING : MF_GRAYED,
-                IDM_ITEM_RENAME, L"重命名");
+                IDM_ITEM_RENAME, Tr(StrId::RenameTitle));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, IDM_ITEM_REMOVE, L"移出暂存区");
+    AppendMenuW(menu, MF_STRING, IDM_ITEM_REMOVE, Tr(StrId::MenuRemove));
     g_app.contextMenuOpen = true;
     SetForegroundWindow(g_app.hwndMain);
     TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_app.hwndMain, nullptr);

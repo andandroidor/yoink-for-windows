@@ -16,8 +16,8 @@
 namespace fdrag {
 
 // ---- 应用版本（与 GitHub Release tag vX.Y.Z 保持一致） ----
-constexpr const char* APP_VERSION = "1.0.2";
-constexpr const wchar_t* APP_VERSION_W = L"1.0.2";
+constexpr const char* APP_VERSION = "1.0.3";
+constexpr const wchar_t* APP_VERSION_W = L"1.0.3";
 
 // ---- 自定义消息 ----
 constexpr UINT WM_APP_DRAG_CONFIRMED = WM_APP + 2;
@@ -66,10 +66,12 @@ constexpr UINT IDC_CHECK_UPDATE    = 3012;
 constexpr UINT IDC_DONATE          = 3013;
 constexpr UINT IDC_OK              = 3014;
 constexpr UINT IDC_HEIGHT_MODE     = 3018;
+constexpr UINT IDC_LANGUAGE        = 3019;
 
 enum class ShelfHeightMode { Max = 0, Three = 1, Min = 2 };
 enum class DockEdge { LeftTop = 0, LeftCenter = 1, LeftBottom = 2, RightTop = 3, RightCenter = 4, RightBottom = 5 };
 enum class ThemeMode { Light = 0, Dark = 1, System = 2 };
+enum class Language { Chinese = 0, English = 1 };
 
 struct Settings {
     ShelfHeightMode heightMode = ShelfHeightMode::Three;
@@ -83,6 +85,7 @@ struct Settings {
     bool showTrayIcon = true;
     bool keepItemAfterDragOut = true;
     ThemeMode theme = ThemeMode::Dark;
+    Language language = Language::Chinese;
     long long lastUpdateCheck = 0; // Unix 秒，用于每天自动检查一次
 };
 
