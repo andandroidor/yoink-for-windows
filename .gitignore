@@ -1,0 +1,12 @@
+# MSVC / rc build outputs
+*.obj
+*.res
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.tlog/
+*.log
+*.tmp
+.workbuddy/

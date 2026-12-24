@@ -1,0 +1,8 @@
+#include "resource.h"
+
+IDI_APP ICON "Assets\\app.ico"
+IDR_DONATE PNG "Assets\\donate.png"
+IDR_ICON_SETTINGS PNG "Assets\\icon_settings.png"
+IDR_ICON_CLEAR PNG "Assets\\icon_clear.png"
+IDR_ICON_REMOVE PNG "Assets\\icon_remove.png"
+1 24 "app.manifest"
