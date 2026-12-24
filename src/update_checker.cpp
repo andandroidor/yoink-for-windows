@@ -1,0 +1,348 @@
+#include "app.h"
+#include "json.h"
+#include <winhttp.h>
+#include <atomic>
+#include <ctime>
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+namespace fdrag {
+
+using std::wstring;
+using std::string;
+
+UpdateInfo g_updateInfo;
+static std::atomic<bool> g_updateBusy{false};
+
+static const wchar_t* kLatestReleaseApi =
+    L"https://api.github.com/repos/andandroidor/yoink-for-windows/releases/latest";
+static const wchar_t* kReleasesPage =
+    L"https://github.com/andandroidor/yoink-for-windows/releases/latest";
+static const wchar_t* kAssetName = L"YoinkForWindows.exe";
+static constexpr size_t kMaxApiBytes = 2 * 1024 * 1024;
+static constexpr size_t kMaxExeBytes = 64 * 1024 * 1024;
+static constexpr long long kCheckIntervalSec = 24 * 3600;
+
+enum class CheckOutcome { UpToDate, Available, Failed };
+
+static void PostResult(UpdateResult result, bool manual) {
+    if (g_app.hwndHost && IsWindow(g_app.hwndHost))
+        PostMessageW(g_app.hwndHost, WM_APP_UPDATE_RESULT,
+                     static_cast<WPARAM>(result), manual ? 1 : 0);
+    if (g_app.hwndSettings && IsWindow(g_app.hwndSettings))
+        PostMessageW(g_app.hwndSettings, WM_APP_UPDATE_RESULT,
+                     static_cast<WPARAM>(result), manual ? 1 : 0);
+}
+
+static void OpenReleasePage() {
+    wstring url = g_updateInfo.releaseUrl.empty() ? kReleasesPage : g_updateInfo.releaseUrl;
+    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// ---- 语义化版本比较（v1.2.3 -> {1,2,3}） ----
+static bool ParseVersionTriplet(const string& s, int out[3]) {
+    size_t pos = 0;
+    if (pos < s.size() && (s[pos] == 'v' || s[pos] == 'V')) ++pos;
+    string core = s.substr(pos);
+    size_t cut = core.find_first_of("-+");
+    if (cut != string::npos) core.resize(cut);
+    if (core.empty()) return false;
+    int vals[3] = {0, 0, 0};
+    for (int i = 0; i < 3; ++i) {
+        size_t dot = core.find('.', pos);
+        string seg = (dot == string::npos) ? core.substr(pos) : core.substr(pos, dot - pos);
+        if (seg.empty() || seg.size() > 9) return false;
+        for (char c : seg) if (c < '0' || c > '9') return false;
+        vals[i] = std::atoi(seg.c_str());
+        if (dot == string::npos) break;
+        pos = dot + 1;
+    }
+    out[0] = vals[0]; out[1] = vals[1]; out[2] = vals[2];
+    return true;
+}
+
+static int CompareTriplet(const int a[3], const int b[3]) {
+    for (int i = 0; i < 3; ++i) {
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+// ---- WinHTTP 简单 GET（支持重定向，text 与 file 二选一或同时） ----
+static bool HttpGet(const wstring& url, string* text, HANDLE file,
+                    size_t maxBytes, const wchar_t* headers) {
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256]{}, path[2048]{};
+    uc.lpszHostName = host; uc.dwHostNameLength = ARRAYSIZE(host);
+    uc.lpszUrlPath = path; uc.dwUrlPathLength = ARRAYSIZE(path);
+    if (!WinHttpCrackUrl(url.c_str(), 0, ICU_ESCAPE, &uc)) return false;
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS && uc.nScheme != INTERNET_SCHEME_HTTP) return false;
+
+    HINTERNET session = WinHttpOpen(L"YoinkForWindows/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) return false;
+    WinHttpSetTimeouts(session, 10000, 10000, 15000, 30000);
+    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
+
+    HINTERNET connect = WinHttpConnect(session, host, uc.nPort, 0);
+    HINTERNET request = nullptr;
+    bool ok = false;
+    if (connect) {
+        request = WinHttpOpenRequest(connect, L"GET", path, nullptr, WINHTTP_NO_REFERER,
+                                     WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                     uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+        if (request) {
+            if (WinHttpSendRequest(request, headers, headers ? static_cast<DWORD>(-1) : 0,
+                                   WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                WinHttpReceiveResponse(request, nullptr)) {
+                DWORD status = 0, statusLen = sizeof(status);
+                if (WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusLen,
+                                        WINHTTP_NO_HEADER_INDEX) && status == 200) {
+                    ok = true;
+                    size_t total = 0;
+                    char buf[16384];
+                    while (ok) {
+                        DWORD avail = 0;
+                        if (!WinHttpQueryDataAvailable(request, &avail)) { ok = false; break; }
+                        if (avail == 0) break;
+                        while (avail > 0) {
+                            DWORD want = std::min<DWORD>(avail, sizeof(buf));
+                            DWORD got = 0;
+                            if (!WinHttpReadData(request, buf, want, &got) || got == 0) {
+                                ok = false;
+                                break;
+                            }
+                            avail -= got;
+                            total += got;
+                            if (total > maxBytes) { ok = false; break; }
+                            if (text) text->append(buf, got);
+                            if (file) {
+                                DWORD written = 0;
+                                if (!WriteFile(file, buf, got, &written, nullptr) || written != got) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (request) WinHttpCloseHandle(request);
+    if (connect) WinHttpCloseHandle(connect);
+    WinHttpCloseHandle(session);
+    return ok;
+}
+
+static CheckOutcome CheckForUpdate(UpdateInfo& info) {
+    string json;
+    if (!HttpGet(kLatestReleaseApi, &json, nullptr, kMaxApiBytes,
+                 L"User-Agent: YoinkForWindows\r\nAccept: application/vnd.github+json\r\n"))
+        return CheckOutcome::Failed;
+
+    Json root;
+    if (!JsonParser(json).Parse(root) || root.type != Json::Type::Object)
+        return CheckOutcome::Failed;
+    const Json* tag = root.Find("tag_name");
+    const Json* html = root.Find("html_url");
+    const Json* assets = root.Find("assets");
+    if (!tag || !html || !assets || assets->type != Json::Type::Array)
+        return CheckOutcome::Failed;
+
+    string tagName = tag->AsString();
+    int cur[3]{}, latest[3]{};
+    if (!ParseVersionTriplet(APP_VERSION, cur) || !ParseVersionTriplet(tagName, latest))
+        return CheckOutcome::Failed;
+    if (CompareTriplet(latest, cur) <= 0)
+        return CheckOutcome::UpToDate;
+
+    string downloadUrl;
+    for (const auto& a : assets->arr) {
+        if (a.type != Json::Type::Object) continue;
+        const Json* name = a.Find("name");
+        const Json* url = a.Find("browser_download_url");
+        if (name && url && name->AsString() == "YoinkForWindows.exe") {
+            downloadUrl = url->AsString();
+            break;
+        }
+    }
+    if (downloadUrl.empty()) return CheckOutcome::UpToDate; // 无匹配产物则不提示
+
+    info.version = Utf8ToWide(tagName);
+    info.downloadUrl = Utf8ToWide(downloadUrl);
+    info.releaseUrl = Utf8ToWide(html->AsString());
+    DebugLog("UpdateAvailable latest=%s download=%s", tagName.c_str(), downloadUrl.c_str());
+    return CheckOutcome::Available;
+}
+
+static DWORD WINAPI UpdateCheckThread(LPVOID param) {
+    bool manual = (param != nullptr);
+    UpdateInfo info;
+    CheckOutcome outcome = CheckForUpdate(info);
+    if (outcome == CheckOutcome::Available) g_updateInfo = std::move(info);
+    UpdateResult result = outcome == CheckOutcome::Available ? UpdateResult::Available
+                        : outcome == CheckOutcome::UpToDate  ? UpdateResult::UpToDate
+                                                             : UpdateResult::CheckFailed;
+    PostResult(result, manual);
+    return 0;
+}
+
+void StartUpdateCheck(bool manual) {
+    if (g_updateBusy.exchange(true)) return;
+    long long now = static_cast<long long>(time(nullptr));
+    if (!manual && g_app.settings.lastUpdateCheck > 0 &&
+        now - g_app.settings.lastUpdateCheck < kCheckIntervalSec) {
+        g_updateBusy = false;
+        return;
+    }
+    g_app.settings.lastUpdateCheck = now;
+    SaveSettings();
+    HANDLE thread = CreateThread(nullptr, 0, UpdateCheckThread,
+                                 reinterpret_cast<LPVOID>(static_cast<UINT_PTR>(manual ? 1 : 0)), 0, nullptr);
+    if (!thread) {
+        g_updateBusy = false;
+        if (manual) PostResult(UpdateResult::CheckFailed, true);
+    } else {
+        CloseHandle(thread);
+    }
+}
+
+void OnUpdateResult(UpdateResult result, bool manual) {
+    g_updateBusy = false;
+    HWND owner = g_app.hwndSettings ? g_app.hwndSettings : g_app.hwndHost;
+
+    switch (result) {
+        case UpdateResult::UpToDate:
+            if (manual) {
+                wstring msg = wstring(L"当前已是最新版本 (") + APP_VERSION_W + L")。";
+                MessageBoxW(owner, msg.c_str(), L"检查更新", MB_OK | MB_ICONINFORMATION);
+            }
+            break;
+        case UpdateResult::CheckFailed:
+            if (manual)
+                MessageBoxW(owner, L"检查更新失败，请确认网络连接后重试。",
+                            L"检查更新", MB_OK | MB_ICONWARNING);
+            else
+                DebugLog("Auto update check failed");
+            break;
+        case UpdateResult::Available: {
+            wstring msg = L"发现新版本 " + g_updateInfo.version + L"\r\n是否立即下载并自动更新？";
+            if (MessageBoxW(owner, msg.c_str(), L"发现新版本", MB_YESNO | MB_ICONINFORMATION) == IDYES)
+                ApplyAvailableUpdate();
+            break;
+        }
+        case UpdateResult::ApplyFailed:
+        case UpdateResult::NoPermission: {
+            wstring msg = (result == UpdateResult::NoPermission)
+                ? L"当前安装目录不可写，无法自动替换程序。\r\n已打开下载页面，请手动下载并覆盖安装。"
+                : L"自动更新失败，已恢复原程序。\r\n已打开下载页面，请手动下载并覆盖安装。";
+            MessageBoxW(owner, msg.c_str(), L"更新失败", MB_OK | MB_ICONWARNING);
+            OpenReleasePage();
+            break;
+        }
+    }
+}
+
+static DWORD WINAPI ApplyUpdateThread(LPVOID) {
+    wchar_t exePath[MAX_PATH]{};
+    DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) {
+        PostResult(UpdateResult::ApplyFailed, true);
+        return 0;
+    }
+    wstring curExe(exePath, n);
+    wstring newExe = curExe + L".new";
+    wstring oldExe = curExe + L".old";
+
+    HANDLE file = CreateFileW(newExe.c_str(), GENERIC_WRITE, 0, nullptr,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        DebugLog("Update cannot write next to exe: %ls", newExe.c_str());
+        PostResult(UpdateResult::NoPermission, true);
+        return 0;
+    }
+
+    bool downloaded = HttpGet(g_updateInfo.downloadUrl, nullptr, file, kMaxExeBytes,
+                              L"User-Agent: YoinkForWindows\r\n");
+    LARGE_INTEGER size{};
+    if (downloaded) downloaded = GetFileSizeEx(file, &size) && size.QuadPart > 4096;
+    CloseHandle(file);
+
+    // 校验 PE 头（MZ），避免把 GitHub 错误页当成 exe
+    if (downloaded) {
+        HANDLE check = CreateFileW(newExe.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                   OPEN_EXISTING, 0, nullptr);
+        if (check != INVALID_HANDLE_VALUE) {
+            char magic[2]{};
+            DWORD read = 0;
+            if (!ReadFile(check, magic, 2, &read, nullptr) || read != 2 ||
+                magic[0] != 'M' || magic[1] != 'Z')
+                downloaded = false;
+            CloseHandle(check);
+        } else {
+            downloaded = false;
+        }
+    }
+    if (!downloaded) {
+        DeleteFileW(newExe.c_str());
+        PostResult(UpdateResult::ApplyFailed, true);
+        return 0;
+    }
+
+    // 运行中的 exe 不能直接覆盖，但允许重命名；失败时逐步回滚
+    if (!MoveFileExW(curExe.c_str(), oldExe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(newExe.c_str());
+        PostResult(UpdateResult::ApplyFailed, true);
+        return 0;
+    }
+    if (!MoveFileExW(newExe.c_str(), curExe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        MoveFileExW(oldExe.c_str(), curExe.c_str(), MOVEFILE_REPLACE_EXISTING);
+        DeleteFileW(newExe.c_str());
+        PostResult(UpdateResult::ApplyFailed, true);
+        return 0;
+    }
+    DeleteFileW(oldExe.c_str()); // 成功后立即删除旧版备份
+
+    // 释放单实例互斥体，否则新进程会误判已有实例而立即退出
+    if (g_app.hSingleInstanceMutex) {
+        CloseHandle(g_app.hSingleInstanceMutex);
+        g_app.hSingleInstanceMutex = nullptr;
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    wstring cmd = L"\"" + curExe + L"\"";
+    BOOL started = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE,
+                                  0, nullptr, nullptr, &si, &pi);
+    if (started) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    } else {
+        MessageBoxW(g_app.hwndSettings ? g_app.hwndSettings : g_app.hwndHost,
+                    L"更新已完成，但自动重启失败，请手动重新启动程序。",
+                    L"更新完成", MB_OK | MB_ICONINFORMATION);
+    }
+    if (g_app.hwndHost && IsWindow(g_app.hwndHost))
+        PostMessageW(g_app.hwndHost, WM_CLOSE, 0, 0);
+    return 0;
+}
+
+void ApplyAvailableUpdate() {
+    if (g_updateInfo.downloadUrl.empty() || g_updateInfo.version.empty()) {
+        OpenReleasePage();
+        return;
+    }
+    HANDLE thread = CreateThread(nullptr, 0, ApplyUpdateThread, nullptr, 0, nullptr);
+    if (!thread) {
+        PostResult(UpdateResult::ApplyFailed, true);
+    } else {
+        CloseHandle(thread);
+    }
+}
+
+} // namespace fdrag

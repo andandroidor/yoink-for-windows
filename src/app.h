@@ -15,6 +15,10 @@
 
 namespace fdrag {
 
+// ---- 应用版本（与 GitHub Release tag vX.Y.Z 保持一致） ----
+constexpr const char* APP_VERSION = "1.0.1";
+constexpr const wchar_t* APP_VERSION_W = L"1.0.1";
+
 // ---- 自定义消息 ----
 constexpr UINT WM_APP_DRAG_CONFIRMED = WM_APP + 2;
 constexpr UINT WM_APP_DRAG_ENDED     = WM_APP + 3;
@@ -26,6 +30,7 @@ constexpr UINT WM_APP_TOOLTIP_TICK   = WM_APP + 11;
 constexpr UINT WM_APP_DONATE_IMAGE   = WM_APP + 12;
 constexpr UINT WM_APP_THUMB_READY    = WM_APP + 13;
 constexpr UINT WM_APP_THEME_REFRESH  = WM_APP + 14;
+constexpr UINT WM_APP_UPDATE_RESULT  = WM_APP + 15;
 
 // ---- 定时器 ----
 constexpr UINT_PTR IDT_DRAG_POLL = 1;
@@ -78,6 +83,21 @@ struct Settings {
     bool showTrayIcon = true;
     bool keepItemAfterDragOut = true;
     ThemeMode theme = ThemeMode::Dark;
+    long long lastUpdateCheck = 0; // Unix 秒，用于每天自动检查一次
+};
+
+struct UpdateInfo {
+    std::wstring version;      // 例如 "v1.0.1"
+    std::wstring downloadUrl;  // YoinkForWindows.exe 资产下载地址
+    std::wstring releaseUrl;   // Release 页面地址
+};
+
+enum class UpdateResult {
+    UpToDate = 0,
+    Available = 1,
+    CheckFailed = 2,
+    ApplyFailed = 3,
+    NoPermission = 4,
 };
 
 struct ShelfItem {
@@ -92,6 +112,7 @@ struct ThemeColors {
 
 struct AppState {
     HINSTANCE hInst = nullptr;
+    HANDLE hSingleInstanceMutex = nullptr;
     HWND hwndHost = nullptr;
     HWND hwndMain = nullptr;
     HWND hwndSettings = nullptr;
@@ -189,6 +210,11 @@ void ShelfRename(int index);
 
 void OpenSettingsWindow();
 void OnSettingsChanged();
+
+extern UpdateInfo g_updateInfo;
+void StartUpdateCheck(bool manual);
+void OnUpdateResult(UpdateResult result, bool manual);
+void ApplyAvailableUpdate();
 
 void TrayInit();
 void TrayUpdate();

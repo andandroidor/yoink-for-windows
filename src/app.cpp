@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdarg>
+#include <ctime>
 
 namespace fdrag {
 
@@ -186,6 +187,9 @@ void LoadSettings() {
             s.showTrayIcon = j.Find("ShowTrayIcon") ? j.Find("ShowTrayIcon")->AsBool(s.showTrayIcon) : s.showTrayIcon;
             s.keepItemAfterDragOut = j.Find("KeepItemAfterDragOut") ? j.Find("KeepItemAfterDragOut")->AsBool(s.keepItemAfterDragOut) : s.keepItemAfterDragOut;
             s.theme = ParseEnum(j.Find("Theme"), kTheme, 3, s.theme);
+            const Json* lastCheck = j.Find("LastUpdateCheck");
+            if (lastCheck && lastCheck->type == Json::Type::String)
+                s.lastUpdateCheck = _strtoi64(lastCheck->str.c_str(), nullptr, 10);
         }
     }
     s.shelfWidth = std::clamp(s.shelfWidth, 100, 360);
@@ -209,6 +213,7 @@ void SaveSettings() {
     j.obj.emplace_back("ShowTrayIcon", Json::Bool(s.showTrayIcon));
     j.obj.emplace_back("KeepItemAfterDragOut", Json::Bool(s.keepItemAfterDragOut));
     j.obj.emplace_back("Theme", Json::String(kTheme[static_cast<int>(s.theme)]));
+    j.obj.emplace_back("LastUpdateCheck", Json::String(std::to_string(s.lastUpdateCheck)));
     string out;
     JsonEmit(out, j);
     out += '\n';
@@ -517,6 +522,10 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             OpenSettingsWindow();
             return 0;
 
+        case WM_APP_UPDATE_RESULT:
+            OnUpdateResult(static_cast<UpdateResult>(wp), lp != 0);
+            return 0;
+
         case WM_APP_TRAY:
             if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_LBUTTONUP) {
                 POINT pt{};
@@ -602,6 +611,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         CloseHandle(mutex);
         return 0;
     }
+    g_app.hSingleInstanceMutex = mutex;
 
     SetProcessDPIAware();
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_WIN95_CLASSES};
@@ -640,6 +650,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
     RequestThumbnailsForAllItems();
     if (showSettings) OpenSettingsWindow();
+    StartUpdateCheck(false);
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

@@ -18,6 +18,8 @@ static bool g_titleCloseHover = false;
 static HBITMAP g_donateBmp = nullptr;
 static int g_donateW = 300, g_donateH = 300;
 static HBITMAP LoadDonateBitmap(int& width, int& height);
+static bool g_updateChecking = false;
+static wstring g_updateStatus = L"点击「检查更新」获取最新版本";
 
 struct SettingsColors {
     COLORREF windowBg, tabText, tabSelected, text, sectionText, hintText, accent, border;
@@ -337,8 +339,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
                 }
                 DrawTextAt(dc, L"Yoink For Windows", 220, 136, 360, 26, g_fontName, sc.text,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                DrawTextAt(dc, L"版本 1.0 (Win32 原生版)", 220, 164, 360, 20, g_fontLabel, sc.sectionText,
+                wchar_t verText[96];
+                swprintf_s(verText, L"版本 %s (Win32 原生版)", APP_VERSION_W);
+                DrawTextAt(dc, verText, 220, 164, 360, 20, g_fontLabel, sc.sectionText,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                DrawTextAt(dc, g_updateStatus.c_str(), 162, 230, 390, 18, g_fontHint,
+                           g_updateChecking ? sc.sectionText : sc.hintText,
+                           DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 DrawTextAt(dc, L"援助开发者", 316, 252, 168, 22, g_fontLabel, sc.text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 if (g_donateBmp) {
                     HDC mem = CreateCompatibleDC(dc);
@@ -411,6 +418,23 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
         case WM_APP_THEME_REFRESH:
             RefreshAllSettingsUI(dlg);
             return 0;
+        case WM_APP_UPDATE_RESULT: {
+            g_updateChecking = false;
+            HWND btn = GetDlgItem(dlg, IDC_CHECK_UPDATE);
+            if (btn) {
+                SetWindowTextW(btn, L"检查更新");
+                EnableWindow(btn, TRUE);
+            }
+            switch (static_cast<UpdateResult>(wp)) {
+                case UpdateResult::UpToDate: g_updateStatus = L"已是最新版本"; break;
+                case UpdateResult::Available: g_updateStatus = L"发现新版本 " + g_updateInfo.version; break;
+                case UpdateResult::CheckFailed: g_updateStatus = L"检查失败，请检查网络连接"; break;
+                case UpdateResult::ApplyFailed: g_updateStatus = L"自动更新失败，已打开下载页"; break;
+                case UpdateResult::NoPermission: g_updateStatus = L"目录不可写，请手动下载安装"; break;
+            }
+            InvalidateRect(dlg, nullptr, FALSE);
+            return 0;
+        }
         case WM_HSCROLL: {
             HWND sl = reinterpret_cast<HWND>(lp);
             if (sl == GetDlgItem(dlg, IDC_WIDTH_SLIDER) || sl == GetDlgItem(dlg, IDC_MARGIN_SLIDER))
@@ -422,7 +446,16 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
             UINT code = HIWORD(wp);
             if (id >= IDC_TAB0 && id <= IDC_TAB2) { SwitchTab(dlg, id - IDC_TAB0); return 0; }
             if (id == IDC_CHECK_UPDATE) {
-                MessageBoxW(dlg, L"检查更新功能暂未开放。", L"关于", MB_OK | MB_ICONINFORMATION);
+                if (g_updateChecking) return 0;
+                g_updateChecking = true;
+                g_updateStatus = L"正在检查更新…";
+                HWND btn = GetDlgItem(dlg, IDC_CHECK_UPDATE);
+                if (btn) {
+                    SetWindowTextW(btn, L"检查中…");
+                    EnableWindow(btn, FALSE);
+                }
+                InvalidateRect(dlg, nullptr, FALSE);
+                StartUpdateCheck(true);
                 return 0;
             }
             if (code == CBN_SELCHANGE || code == BN_CLICKED) ApplyControls(dlg);
@@ -433,6 +466,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         case WM_DESTROY:
             g_app.hwndSettings = nullptr;
+            g_updateChecking = false;
             g_tabControls.clear();
             return 0;
     }

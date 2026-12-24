@@ -71,7 +71,7 @@ set "PATH=%VC%\bin\Hostx64\x64;%SDK%\bin\%SDKVER%\x64;%PATH%"
 rc.exe /nologo /fo app.res app.rc
 if errorlevel 1 exit /b 1
 
-cl.exe /nologo /std:c++17 /O1 /GL /MT /EHsc /utf-8 /W3 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0601 /D_CRT_SECURE_NO_WARNINGS /Fe:YoinkForWindows.exe src\app.cpp src\drag_watcher.cpp src\shelf_window.cpp src\settings_window.cpp src\thumbnail.cpp app.res /link /OPT:REF /OPT:ICF /LTCG /SUBSYSTEM:WINDOWS kernel32.lib user32.lib gdi32.lib shell32.lib ole32.lib comctl32.lib advapi32.lib uuid.lib gdiplus.lib dwmapi.lib
+cl.exe /nologo /std:c++17 /O1 /GL /MT /EHsc /utf-8 /W3 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0601 /D_CRT_SECURE_NO_WARNINGS /Fe:YoinkForWindows.exe src\app.cpp src\drag_watcher.cpp src\shelf_window.cpp src\settings_window.cpp src\thumbnail.cpp src\update_checker.cpp app.res /link /OPT:REF /OPT:ICF /LTCG /SUBSYSTEM:WINDOWS kernel32.lib user32.lib gdi32.lib shell32.lib ole32.lib comctl32.lib advapi32.lib uuid.lib gdiplus.lib dwmapi.lib winhttp.lib
 if errorlevel 1 exit /b 1
 
 for %%F in (YoinkForWindows.exe) do echo EXE_SIZE=%%~zF bytes
