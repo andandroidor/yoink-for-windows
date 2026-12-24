@@ -339,13 +339,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
                 }
                 DrawTextAt(dc, L"Yoink For Windows", 220, 136, 360, 26, g_fontName, sc.text,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                wchar_t verText[96];
-                swprintf_s(verText, L"版本 %s (Win32 原生版)", APP_VERSION_W);
+                wchar_t verText[64];
+                swprintf_s(verText, L"版本 %s", APP_VERSION_W);
                 DrawTextAt(dc, verText, 220, 164, 360, 20, g_fontLabel, sc.sectionText,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                DrawTextAt(dc, g_updateStatus.c_str(), 162, 230, 390, 18, g_fontHint,
+                DrawTextAt(dc, g_updateStatus.c_str(), 220, 230, 360, 18, g_fontHint,
                            g_updateChecking ? sc.sectionText : sc.hintText,
-                           DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 DrawTextAt(dc, L"援助开发者", 316, 252, 168, 22, g_fontLabel, sc.text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 if (g_donateBmp) {
                     HDC mem = CreateCompatibleDC(dc);
