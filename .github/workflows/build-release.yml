@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release 版本号，例如 v1.0.0'
+        description: 'Release 版本号，例如 v1.0.3'
         required: true
         type: string
 
@@ -24,6 +24,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          $header = Get-Content -Raw -LiteralPath 'src\app.h'
+          $match = [regex]::Match($header, 'constexpr\s+const\s+char\*\s+APP_VERSION\s*=\s*"([^"]+)"')
+          if (-not $match.Success) { throw 'Cannot parse APP_VERSION from src\app.h' }
+          $version = $match.Groups[1].Value
+          $exeName = "YoinkForWindows-V$version.exe"
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "EXE_NAME=$exeName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Resolved version=$version exe=$exeName"
+
       - name: Build via build.bat
         shell: cmd
         run: call build.bat
@@ -33,7 +45,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: YoinkForWindows
-          path: YoinkForWindows.exe
+          path: ${{ env.EXE_NAME }}
           if-no-files-found: error
 
       - name: Validate tag
@@ -44,7 +56,10 @@ jobs:
         run: |
           $tag = $env:TAG_INPUT.Trim()
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
-            throw "Invalid tag '$tag'. Expected format: v1.0.0"
+            throw "Invalid tag '$tag'. Expected format: v1.0.3"
+          }
+          if ($tag -ne "v$env:VERSION") {
+            throw "Tag '$tag' does not match APP_VERSION '$env:VERSION' in src\app.h"
           }
           "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
@@ -57,10 +72,35 @@ jobs:
           git push origin $env:TAG
           if ($LASTEXITCODE -ne 0) { throw "Failed to push tag $env:TAG" }
 
+      - name: Generate and commit version.json
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          $config = [ordered]@{
+            version      = $env:VERSION
+            tag          = $env:TAG
+            download_url = "https://github.com/$env:REPO/releases/download/$env:TAG/$env:EXE_NAME"
+            release_url  = "https://github.com/$env:REPO/releases/tag/$env:TAG"
+          }
+          $json = $config | ConvertTo-Json -Depth 3
+          [System.IO.File]::WriteAllText('version.json', $json + "`n", (New-Object System.Text.UTF8Encoding($false)))
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add version.json
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "chore: update version.json to $env:TAG"
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to commit version.json' }
+            git push origin HEAD:main
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to push version.json' }
+          }
+
       - name: Publish Release
         if: github.event_name == 'workflow_dispatch'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create $env:TAG YoinkForWindows.exe --title $env:TAG --generate-notes
+          gh release create $env:TAG $env:EXE_NAME version.json --title $env:TAG --generate-notes

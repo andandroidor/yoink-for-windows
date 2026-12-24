@@ -64,6 +64,22 @@ echo [INFO] VS Install: %VSINSTALL%
 echo [INFO] MSVC: %MSVCVER%
 echo [INFO] Windows SDK: %SDKVER%
 
+rem 从 src\app.h 的 APP_VERSION 常量解析版本号，产物命名 YoinkForWindows-V<version>.exe
+set "VER_RAW="
+for /f "tokens=1,* delims==" %%A in ('findstr /c:"constexpr const char* APP_VERSION" "src\app.h"') do (
+    if not defined VER_RAW set "VER_RAW=%%B"
+)
+set "APP_VERSION=%VER_RAW:"=%"
+set "APP_VERSION=%APP_VERSION: =%"
+set "APP_VERSION=%APP_VERSION:;=%"
+if not defined APP_VERSION (
+    echo [ERROR] Failed to parse APP_VERSION from src\app.h
+    exit /b 1
+)
+set "EXE_NAME=YoinkForWindows-V%APP_VERSION%.exe"
+echo [INFO] App Version: %APP_VERSION%
+echo [INFO] Output: %EXE_NAME%
+
 set "INCLUDE=%VC%\include;%SDK%\Include\%SDKVER%\ucrt;%SDK%\Include\%SDKVER%\shared;%SDK%\Include\%SDKVER%\um;%SDK%\Include\%SDKVER%\winrt"
 set "LIB=%VC%\lib\x64;%SDK%\Lib\%SDKVER%\ucrt\x64;%SDK%\Lib\%SDKVER%\um\x64"
 set "PATH=%VC%\bin\Hostx64\x64;%SDK%\bin\%SDKVER%\x64;%PATH%"
@@ -71,7 +87,7 @@ set "PATH=%VC%\bin\Hostx64\x64;%SDK%\bin\%SDKVER%\x64;%PATH%"
 rc.exe /nologo /fo app.res app.rc
 if errorlevel 1 exit /b 1
 
-cl.exe /nologo /std:c++17 /O1 /GL /MT /EHsc /utf-8 /W3 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0601 /D_CRT_SECURE_NO_WARNINGS /Fe:YoinkForWindows.exe src\app.cpp src\drag_watcher.cpp src\i18n.cpp src\shelf_window.cpp src\settings_window.cpp src\thumbnail.cpp src\update_checker.cpp app.res /link /OPT:REF /OPT:ICF /LTCG /SUBSYSTEM:WINDOWS kernel32.lib user32.lib gdi32.lib shell32.lib ole32.lib comctl32.lib advapi32.lib uuid.lib gdiplus.lib dwmapi.lib winhttp.lib
+cl.exe /nologo /std:c++17 /O1 /GL /MT /EHsc /utf-8 /W3 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0601 /D_CRT_SECURE_NO_WARNINGS /Fe:%EXE_NAME% src\app.cpp src\drag_watcher.cpp src\i18n.cpp src\shelf_window.cpp src\settings_window.cpp src\thumbnail.cpp src\update_checker.cpp app.res /link /OPT:REF /OPT:ICF /LTCG /SUBSYSTEM:WINDOWS kernel32.lib user32.lib gdi32.lib shell32.lib ole32.lib comctl32.lib advapi32.lib uuid.lib gdiplus.lib dwmapi.lib winhttp.lib
 if errorlevel 1 exit /b 1
 
-for %%F in (YoinkForWindows.exe) do echo EXE_SIZE=%%~zF bytes
+for %%F in (%EXE_NAME%) do echo EXE_SIZE=%%~zF bytes

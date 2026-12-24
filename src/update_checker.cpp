@@ -20,7 +20,6 @@ static const wchar_t* kLatestReleaseApi =
     L"https://api.github.com/repos/andandroidor/yoink-for-windows/releases/latest";
 static const wchar_t* kReleasesPage =
     L"https://github.com/andandroidor/yoink-for-windows/releases/latest";
-static const wchar_t* kAssetName = L"YoinkForWindows.exe";
 static constexpr size_t kMaxApiBytes = 2 * 1024 * 1024;
 static constexpr size_t kMaxExeBytes = 64 * 1024 * 1024;
 static constexpr long long kCheckIntervalSec = 24 * 3600;
@@ -164,6 +163,37 @@ static bool HttpGet(const wstring& url, string* text, HANDLE file,
     return ok;
 }
 
+static string FindAssetUrl(const Json& assets, const string& name) {
+    for (const auto& a : assets.arr) {
+        if (a.type != Json::Type::Object) continue;
+        const Json* n = a.Find("name");
+        const Json* u = a.Find("browser_download_url");
+        if (n && u && n->AsString() == name) return u->AsString();
+    }
+    return {};
+}
+
+// 兼容无 version.json 的历史 Release：优先精确匹配带版本号产物，其次前缀匹配，最后旧文件名
+static string FindExeAssetUrl(const Json& assets, const string& tagName) {
+    string ver = tagName;
+    if (!ver.empty() && (ver[0] == 'v' || ver[0] == 'V')) ver.erase(ver.begin());
+    string exact = "YoinkForWindows-V" + ver + ".exe";
+    string prefix = "YoinkForWindows-V";
+    string fallback;
+    for (const auto& a : assets.arr) {
+        if (a.type != Json::Type::Object) continue;
+        const Json* n = a.Find("name");
+        const Json* u = a.Find("browser_download_url");
+        if (!n || !u) continue;
+        string name = n->AsString();
+        if (name == exact) return u->AsString();
+        if (fallback.empty() &&
+            (name.compare(0, prefix.size(), prefix) == 0 || name == "YoinkForWindows.exe"))
+            fallback = u->AsString();
+    }
+    return fallback;
+}
+
 static CheckOutcome CheckForUpdate(UpdateInfo& info) {
     string json;
     if (!HttpGet(kLatestReleaseApi, &json, nullptr, kMaxApiBytes,
@@ -186,6 +216,43 @@ static CheckOutcome CheckForUpdate(UpdateInfo& info) {
     }
 
     string tagName = tag->AsString();
+    string releaseUrl = html->AsString();
+
+    // 优先读取 Release 附件 version.json（含 version 与 download_url）
+    string configUrl = FindAssetUrl(*assets, "version.json");
+    if (!configUrl.empty()) {
+        string cfgJson;
+        if (HttpGet(Utf8ToWide(configUrl), &cfgJson, nullptr, kMaxApiBytes,
+                    L"User-Agent: YoinkForWindows\r\nAccept: application/json\r\n")) {
+            Json cfg;
+            if (JsonParser(cfgJson).Parse(cfg) && cfg.type == Json::Type::Object) {
+                const Json* cv = cfg.Find("version");
+                const Json* cd = cfg.Find("download_url");
+                const Json* cr = cfg.Find("release_url");
+                if (cv && cd && cv->type == Json::Type::String && cd->type == Json::Type::String) {
+                    string verStr = cv->AsString();
+                    string downloadUrl = cd->AsString();
+                    int cur[3]{}, latest[3]{};
+                    if (ParseVersionTriplet(APP_VERSION, cur) && ParseVersionTriplet(verStr, latest)) {
+                        if (CompareTriplet(latest, cur) <= 0)
+                            return CheckOutcome::UpToDate;
+                        if (!downloadUrl.empty()) {
+                            info.version = L"v" + Utf8ToWide(verStr);
+                            info.downloadUrl = Utf8ToWide(downloadUrl);
+                            info.releaseUrl = Utf8ToWide(
+                                (cr && cr->type == Json::Type::String) ? cr->AsString() : releaseUrl);
+                            DebugLog("UpdateAvailable(config) version=%s download=%s",
+                                     verStr.c_str(), downloadUrl.c_str());
+                            return CheckOutcome::Available;
+                        }
+                    }
+                }
+            }
+        }
+        DebugLog("Update config invalid, falling back to release assets");
+    }
+
+    // 回退：历史 Release 无 version.json 时按资产名匹配
     int cur[3]{}, latest[3]{};
     if (!ParseVersionTriplet(APP_VERSION, cur) || !ParseVersionTriplet(tagName, latest)) {
         DebugLog("Update bad version tag=%s", tagName.c_str());
@@ -194,21 +261,12 @@ static CheckOutcome CheckForUpdate(UpdateInfo& info) {
     if (CompareTriplet(latest, cur) <= 0)
         return CheckOutcome::UpToDate;
 
-    string downloadUrl;
-    for (const auto& a : assets->arr) {
-        if (a.type != Json::Type::Object) continue;
-        const Json* name = a.Find("name");
-        const Json* url = a.Find("browser_download_url");
-        if (name && url && name->AsString() == "YoinkForWindows.exe") {
-            downloadUrl = url->AsString();
-            break;
-        }
-    }
+    string downloadUrl = FindExeAssetUrl(*assets, tagName);
     if (downloadUrl.empty()) return CheckOutcome::UpToDate; // 无匹配产物则不提示
 
     info.version = Utf8ToWide(tagName);
     info.downloadUrl = Utf8ToWide(downloadUrl);
-    info.releaseUrl = Utf8ToWide(html->AsString());
+    info.releaseUrl = Utf8ToWide(releaseUrl);
     DebugLog("UpdateAvailable latest=%s download=%s", tagName.c_str(), downloadUrl.c_str());
     return CheckOutcome::Available;
 }
