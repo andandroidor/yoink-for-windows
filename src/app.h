@@ -16,8 +16,8 @@
 namespace fdrag {
 
 // ---- 应用版本（与 GitHub Release tag vX.Y.Z 保持一致） ----
-constexpr const char* APP_VERSION = "1.0.3";
-constexpr const wchar_t* APP_VERSION_W = L"1.0.3";
+constexpr const char* APP_VERSION = "1.0.4";
+constexpr const wchar_t* APP_VERSION_W = L"1.0.4";
 
 // ---- 自定义消息 ----
 constexpr UINT WM_APP_DRAG_CONFIRMED = WM_APP + 2;

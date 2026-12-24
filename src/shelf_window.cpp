@@ -27,6 +27,8 @@ constexpr int WHEEL_SCROLL_PX = 100; // 每格滚轮(120 delta)滚动约一张�
 constexpr int CORNER_D = 24;   // 圆角半径 12px（RoundRect 参数为直径）
 constexpr int CARD_CORNER_D = 20;
 
+static HWND g_inlineEdit;              // 卡片文字行内重命名编辑框
+static int g_inlineEditIndex;
 static bool g_animHide = false;
 static int g_dragItem = -1;
 static const GUID kIID_IDataObject = {
@@ -355,6 +357,8 @@ static void PaintShelf(HDC dc) {
             }
         }
 
+        if (g_inlineEdit && static_cast<int>(i) == g_inlineEditIndex) continue; // 正在原地编辑，由 EDIT 子控件显示名称
+
         RECT tr{card.left + 2, card.top + CARD_PAD_Y + ICON_SIZE + 2,
                 card.right - 2, card.top + CARD_PAD_Y + ICON_SIZE + 2 + CARD_TEXT_H};
         HFONT nf = MakeFont(12);
@@ -673,73 +677,124 @@ void ShelfCopyFullPathToClipboard(int index) {
     GlobalFree(mem);
 }
 
-static bool PromptRename(const wstring& current, wstring& result) {
-    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"#32770", Tr(StrId::RenameTitle),
-                               WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, 360, 150,
-                               g_app.hwndMain, nullptr, g_app.hInst, nullptr);
-    if (!dlg) return false;
-    CreateWindowExW(0, L"STATIC", Tr(StrId::RenameNewName), WS_CHILD | WS_VISIBLE, 14, 16, 70, 22, dlg, nullptr, g_app.hInst, nullptr);
-    HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", current.c_str(),
-                                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 90, 14, 250, 24,
-                                dlg, reinterpret_cast<HMENU>(1), g_app.hInst, nullptr);
-    HWND ok = CreateWindowExW(0, L"BUTTON", Tr(StrId::Ok), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                              160, 56, 80, 26, dlg, reinterpret_cast<HMENU>(IDOK), g_app.hInst, nullptr);
-    HWND cancel = CreateWindowExW(0, L"BUTTON", Tr(StrId::Cancel), WS_CHILD | WS_VISIBLE,
-                                  250, 56, 80, 26, dlg, reinterpret_cast<HMENU>(IDCANCEL), g_app.hInst, nullptr);
-    (void)ok; (void)cancel;
-    RECT dr{}; GetWindowRect(dlg, &dr);
-    SetWindowPos(dlg, HWND_TOPMOST, (GetSystemMetrics(SM_CXSCREEN) - (dr.right - dr.left)) / 2,
-                 (GetSystemMetrics(SM_CYSCREEN) - (dr.bottom - dr.top)) / 2, 0, 0, SWP_NOSIZE);
-    EnableWindow(g_app.hwndMain, FALSE);
-    SetFocus(edit);
-    SendMessageW(edit, EM_SETSEL, 0, -1);
-    bool accepted = false;
-    wchar_t buf[MAX_PATH * 2] = {};
-    MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) { accepted = true; break; }
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) break;
-        if (msg.hwnd == dlg && msg.message == WM_COMMAND) {
-            if (LOWORD(msg.wParam) == IDOK) { accepted = true; break; }
-            if (LOWORD(msg.wParam) == IDCANCEL) break;
-        }
-        if (msg.hwnd == dlg && msg.message == WM_CLOSE) break;
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+// ==================== 条目原地重命名（卡片文字行内编辑） ====================
+
+static WNDPROC g_inlineEditOldProc = nullptr;
+static HFONT g_inlineEditFont = nullptr;
+static HBRUSH g_inlineEditBg = nullptr;
+static bool g_inlineModalGuard = false;
+static LONG_PTR g_inlineOrigExStyle = 0;
+
+static void InlineEditFinish(bool commit);
+
+static LRESULT CALLBACK InlineEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_KEYDOWN:
+            if (wp == VK_RETURN) { InlineEditFinish(true); return 0; }
+            if (wp == VK_ESCAPE) { InlineEditFinish(false); return 0; }
+            break;
+        case WM_CHAR:
+            if (wp == L'\\' || wp == L'/') { MessageBeep(MB_ICONERROR); return 0; }
+            break;
+        case WM_KILLFOCUS:
+            if (!g_inlineModalGuard) InlineEditFinish(false);
+            return 0;
     }
-    if (accepted) {
-        GetWindowTextW(edit, buf, MAX_PATH * 2);
-        result = buf;
-    }
-    EnableWindow(g_app.hwndMain, TRUE);
-    DestroyWindow(dlg);
-    return accepted && !result.empty();
+    return CallWindowProcW(g_inlineEditOldProc, hwnd, msg, wp, lp);
 }
 
-void ShelfRename(int index) {
-    if (index < 0 || index >= static_cast<int>(g_app.items.size())) return;
-    auto& item = g_app.items[index];
+static void InlineEditFinish(bool commit) {
+    HWND edit = g_inlineEdit;
+    int idx = g_inlineEditIndex;
+    if (!edit) return;
+
+    wchar_t buf[MAX_PATH * 2] = {};
+    if (commit) GetWindowTextW(edit, buf, MAX_PATH * 2);
+    wstring val = buf;
+    if (commit && (val.empty() || val.find(L'\\') != wstring::npos ||
+                   val.find(L'/') != wstring::npos)) {
+        g_inlineModalGuard = true;
+        MessageBoxW(g_app.hwndMain, Tr(StrId::ErrInvalidName), Tr(StrId::RenameTitle),
+                    MB_OK | MB_ICONWARNING);
+        g_inlineModalGuard = false;
+        SetFocus(edit);
+        SendMessageW(edit, EM_SETSEL, 0, -1);
+        return;
+    }
+
+    // 先清状态，避免 DestroyWindow 期间的消息重入
+    g_inlineEdit = nullptr;
+    g_inlineEditIndex = -1;
+    if (g_inlineEditOldProc) {
+        SetWindowLongPtrW(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_inlineEditOldProc));
+        g_inlineEditOldProc = nullptr;
+    }
+    DestroyWindow(edit);
+    if (g_inlineEditFont) { DeleteObject(g_inlineEditFont); g_inlineEditFont = nullptr; }
+    if (g_inlineEditBg) { DeleteObject(g_inlineEditBg); g_inlineEditBg = nullptr; }
+    SetWindowLongPtrW(g_app.hwndMain, GWL_EXSTYLE, g_inlineOrigExStyle);
+    g_app.contextMenuOpen = false;
+    HideTooltip();
+    InvalidateRect(g_app.hwndMain, nullptr, FALSE);
+
+    if (!commit || idx < 0 || idx >= static_cast<int>(g_app.items.size())) return;
+    auto& item = g_app.items[idx];
     if (item.paths.size() != 1) return;
     wstring oldPath = item.paths[0];
-    wstring parent, oldName;
     size_t pos = oldPath.find_last_of(L"\\/");
     if (pos == wstring::npos) return;
-    parent = oldPath.substr(0, pos + 1);
-    oldName = oldPath.substr(pos + 1);
-    wstring newName;
-    if (!PromptRename(oldName, newName) || newName == oldName ||
-        newName.find(L'\\') != wstring::npos || newName.find(L'/') != wstring::npos)
-        return;
-    wstring newPath = parent + newName;
+    wstring parent = oldPath.substr(0, pos + 1);
+    wstring oldName = oldPath.substr(pos + 1);
+    if (val == oldName) return;
+    wstring newPath = parent + val;
     if (!MoveFileW(oldPath.c_str(), newPath.c_str())) {
         MessageBoxW(g_app.hwndMain, Tr(StrId::RenameFailed), L"Yoink For Windows", MB_ICONWARNING);
         return;
     }
     item.paths[0] = NormalizePath(newPath);
-    item.displayName = newName;
+    item.displayName = val;
     RequestThumbnail(item.paths[0]);
     SaveItems();
     RefreshShelf();
+}
+
+void ShelfRename(int index) {
+    if (g_inlineEdit) InlineEditFinish(false);
+    if (index < 0 || index >= static_cast<int>(g_app.items.size())) return;
+    if (g_app.items[index].paths.size() != 1) return;
+
+    int w = g_app.settings.shelfWidth;
+    RECT card = CardRect(index, w);
+    RECT tr{card.left + 2, card.top + CARD_PAD_Y + ICON_SIZE + 2,
+            card.right - 2, card.top + CARD_PAD_Y + ICON_SIZE + 2 + CARD_TEXT_H + 2};
+    ThemeColors c = GetThemeColors();
+    g_inlineEditFont = MakeFont(12);
+    g_inlineEditBg = CreateSolidBrush(c.itemBg);
+    // 暂存窗平时为 WS_EX_NOACTIVATE，编辑期间临时允许激活以获得键盘焦点
+    g_inlineOrigExStyle = GetWindowLongPtrW(g_app.hwndMain, GWL_EXSTYLE);
+    SetWindowLongPtrW(g_app.hwndMain, GWL_EXSTYLE,
+                      g_inlineOrigExStyle & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+    g_inlineEdit = CreateWindowExW(0, L"EDIT", g_app.items[index].displayName.c_str(),
+                                   WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL | ES_NOHIDESEL,
+                                   tr.left, tr.top, tr.right - tr.left, tr.bottom - tr.top,
+                                   g_app.hwndMain, nullptr, g_app.hInst, nullptr);
+    if (!g_inlineEdit) {
+        SetWindowLongPtrW(g_app.hwndMain, GWL_EXSTYLE, g_inlineOrigExStyle);
+        DeleteObject(g_inlineEditFont); g_inlineEditFont = nullptr;
+        DeleteObject(g_inlineEditBg); g_inlineEditBg = nullptr;
+        return;
+    }
+    SendMessageW(g_inlineEdit, WM_SETFONT, reinterpret_cast<WPARAM>(g_inlineEditFont), TRUE);
+    g_inlineEditIndex = index;
+    g_inlineEditOldProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+        g_inlineEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(InlineEditProc)));
+    g_app.contextMenuOpen = true;
+    HideTooltip();
+    KillTimer(g_app.hwndMain, IDT_TOOLTIP);
+    SetForegroundWindow(g_app.hwndMain);
+    SetFocus(g_inlineEdit);
+    SendMessageW(g_inlineEdit, EM_SETSEL, 0, -1); // 全选整个名称
+    InvalidateRect(g_app.hwndMain, nullptr, FALSE);
 }
 
 void ShelfDragOut(int index, DWORD keyState) {
@@ -856,8 +911,17 @@ static LRESULT CALLBACK ShelfWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             RegisterDragDrop(hwnd, &g_shelfTarget);
             return 0;
         case WM_SIZE:
+            if (g_inlineEdit) InlineEditFinish(false);
             ApplyRoundRegion(hwnd, LOWORD(lp), HIWORD(lp));
             return 0;
+        case WM_CTLCOLOREDIT:
+            if (g_inlineEdit && reinterpret_cast<HWND>(lp) == g_inlineEdit) {
+                HDC dc = reinterpret_cast<HDC>(wp);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, GetThemeColors().shelfText);
+                return reinterpret_cast<LRESULT>(g_inlineEditBg);
+            }
+            break;
         case WM_DESTROY:
             RevokeDragDrop(hwnd);
             return 0;
@@ -929,6 +993,7 @@ static LRESULT CALLBACK ShelfWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                      delta, g_app.scrollY, MaxScrollY(),
                      g_app.dockRect.bottom - g_app.dockRect.top);
             if (g_app.scrollY != before) {
+                if (g_inlineEdit) InlineEditFinish(false);
                 HideTooltip();
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
@@ -1013,6 +1078,7 @@ bool CreateShelfWindow() {
 
 void RefreshShelf() {
     if (!g_app.hwndMain) return;
+    if (g_inlineEdit) InlineEditFinish(false);
     // 动画期间只重绘内容，不改动窗口位置/尺寸，避免与插值冲突产生弹跳
     if (g_app.animating) {
         InvalidateRect(g_app.hwndMain, nullptr, FALSE);
@@ -1066,6 +1132,7 @@ void ShowShelf(bool animate) {
 
 void HideShelf(bool animate) {
     if (!g_app.hwndMain || !g_app.shelfVisible) return;
+    if (g_inlineEdit) InlineEditFinish(false);
     HideTooltip();
     KillTimer(g_app.hwndMain, IDT_ANIM);
     KillTimer(g_app.hwndHost, IDT_HIDE_CHECK);

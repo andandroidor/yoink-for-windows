@@ -57,6 +57,7 @@ namespace fdrag {
     X(Ok, L"确定", L"OK") \
     X(Cancel, L"取消", L"Cancel") \
     X(RenameFailed, L"重命名失败", L"Rename failed") \
+    X(ErrInvalidName, L"名称不能为空，且不能包含 \\ 或 /。", L"The name cannot be empty or contain \\ or /.") \
     X(MenuOpenLocation, L"打开所在位置", L"Open file location") \
     X(MenuCopy, L"复制", L"Copy") \
     X(MenuCopyPath, L"复制完整路径", L"Copy full path") \
