@@ -45,6 +45,7 @@ static bool ParseVersionTriplet(const string& s, int out[3]) {
     size_t pos = 0;
     if (pos < s.size() && (s[pos] == 'v' || s[pos] == 'V')) ++pos;
     string core = s.substr(pos);
+    pos = 0; // core 已去掉前缀，重新从 0 开始分段
     size_t cut = core.find_first_of("-+");
     if (cut != string::npos) core.resize(cut);
     if (core.empty()) return false;
@@ -77,42 +78,66 @@ static bool HttpGet(const wstring& url, string* text, HANDLE file,
     wchar_t host[256]{}, path[2048]{};
     uc.lpszHostName = host; uc.dwHostNameLength = ARRAYSIZE(host);
     uc.lpszUrlPath = path; uc.dwUrlPathLength = ARRAYSIZE(path);
-    if (!WinHttpCrackUrl(url.c_str(), 0, ICU_ESCAPE, &uc)) return false;
+    if (!WinHttpCrackUrl(url.c_str(), 0, ICU_ESCAPE, &uc)) {
+        DebugLog("HttpGet CrackUrl failed err=%u", GetLastError());
+        return false;
+    }
     if (uc.nScheme != INTERNET_SCHEME_HTTPS && uc.nScheme != INTERNET_SCHEME_HTTP) return false;
 
     HINTERNET session = WinHttpOpen(L"YoinkForWindows/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session) return false;
+    if (!session) {
+        DebugLog("HttpGet WinHttpOpen failed err=%u", GetLastError());
+        return false;
+    }
     WinHttpSetTimeouts(session, 10000, 10000, 15000, 30000);
     DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
     WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
 
     HINTERNET connect = WinHttpConnect(session, host, uc.nPort, 0);
-    HINTERNET request = nullptr;
+    if (!connect) {
+        DebugLog("HttpGet Connect failed err=%u host=%ls port=%u", GetLastError(), host, uc.nPort);
+        WinHttpCloseHandle(session);
+        return false;
+    }
+    HINTERNET request = WinHttpOpenRequest(connect, L"GET", path, nullptr, WINHTTP_NO_REFERER,
+                                           WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                           uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
     bool ok = false;
-    if (connect) {
-        request = WinHttpOpenRequest(connect, L"GET", path, nullptr, WINHTTP_NO_REFERER,
-                                     WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                     uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
-        if (request) {
-            if (WinHttpSendRequest(request, headers, headers ? static_cast<DWORD>(-1) : 0,
-                                   WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-                WinHttpReceiveResponse(request, nullptr)) {
+    if (!request) {
+        DebugLog("HttpGet OpenRequest failed err=%u", GetLastError());
+    }
+    if (request) {
+            if (!WinHttpSendRequest(request, headers, headers ? static_cast<DWORD>(-1) : 0,
+                                    WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+                DebugLog("HttpGet SendRequest failed err=%u", GetLastError());
+            } else if (!WinHttpReceiveResponse(request, nullptr)) {
+                DebugLog("HttpGet ReceiveResponse failed err=%u", GetLastError());
+            } else {
                 DWORD status = 0, statusLen = sizeof(status);
-                if (WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusLen,
-                                        WINHTTP_NO_HEADER_INDEX) && status == 200) {
+                if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                         WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusLen,
+                                         WINHTTP_NO_HEADER_INDEX)) {
+                    DebugLog("HttpGet QueryHeaders failed err=%u", GetLastError());
+                } else if (status != 200) {
+                    DebugLog("HttpGet HTTP status=%u", status);
+                } else {
                     ok = true;
                     size_t total = 0;
                     char buf[16384];
                     while (ok) {
                         DWORD avail = 0;
-                        if (!WinHttpQueryDataAvailable(request, &avail)) { ok = false; break; }
+                        if (!WinHttpQueryDataAvailable(request, &avail)) {
+                            DebugLog("HttpGet QueryDataAvailable failed err=%u", GetLastError());
+                            ok = false;
+                            break;
+                        }
                         if (avail == 0) break;
                         while (avail > 0) {
                             DWORD want = std::min<DWORD>(avail, sizeof(buf));
                             DWORD got = 0;
                             if (!WinHttpReadData(request, buf, want, &got) || got == 0) {
+                                DebugLog("HttpGet ReadData failed err=%u", GetLastError());
                                 ok = false;
                                 break;
                             }
@@ -132,7 +157,6 @@ static bool HttpGet(const wstring& url, string* text, HANDLE file,
                 }
             }
         }
-    }
     if (request) WinHttpCloseHandle(request);
     if (connect) WinHttpCloseHandle(connect);
     WinHttpCloseHandle(session);
@@ -146,18 +170,26 @@ static CheckOutcome CheckForUpdate(UpdateInfo& info) {
         return CheckOutcome::Failed;
 
     Json root;
-    if (!JsonParser(json).Parse(root) || root.type != Json::Type::Object)
+    bool parsed = JsonParser(json).Parse(root);
+    if (!parsed || root.type != Json::Type::Object) {
+        DebugLog("Update parse JSON failed size=%zu parsed=%d", json.size(), parsed ? 1 : 0);
         return CheckOutcome::Failed;
+    }
     const Json* tag = root.Find("tag_name");
     const Json* html = root.Find("html_url");
     const Json* assets = root.Find("assets");
-    if (!tag || !html || !assets || assets->type != Json::Type::Array)
+    if (!tag || !html || !assets || assets->type != Json::Type::Array) {
+        DebugLog("Update missing fields tag=%d html=%d assets=%d",
+                 tag ? 1 : 0, html ? 1 : 0, assets ? 1 : 0);
         return CheckOutcome::Failed;
+    }
 
     string tagName = tag->AsString();
     int cur[3]{}, latest[3]{};
-    if (!ParseVersionTriplet(APP_VERSION, cur) || !ParseVersionTriplet(tagName, latest))
+    if (!ParseVersionTriplet(APP_VERSION, cur) || !ParseVersionTriplet(tagName, latest)) {
+        DebugLog("Update bad version tag=%s", tagName.c_str());
         return CheckOutcome::Failed;
+    }
     if (CompareTriplet(latest, cur) <= 0)
         return CheckOutcome::UpToDate;
 
@@ -193,6 +225,13 @@ static DWORD WINAPI UpdateCheckThread(LPVOID param) {
 }
 
 void StartUpdateCheck(bool manual) {
+    // 旧进程运行时无法删除自己重命名后的 .old，改由更新后的新进程启动时清理
+    wchar_t exePath[MAX_PATH]{};
+    DWORD exeLen = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (exeLen > 0 && exeLen < MAX_PATH) {
+        wstring oldExe = wstring(exePath, exeLen) + L".old";
+        if (PathExists(oldExe)) DeleteFileW(oldExe.c_str());
+    }
     if (g_updateBusy.exchange(true)) return;
     long long now = static_cast<long long>(time(nullptr));
     if (!manual && g_app.settings.lastUpdateCheck > 0 &&
@@ -306,7 +345,7 @@ static DWORD WINAPI ApplyUpdateThread(LPVOID) {
         PostResult(UpdateResult::ApplyFailed, true);
         return 0;
     }
-    DeleteFileW(oldExe.c_str()); // 成功后立即删除旧版备份
+    DeleteFileW(oldExe.c_str()); // 尝试立即删除；若旧进程仍占用则由新进程启动时清理
 
     // 释放单实例互斥体，否则新进程会误判已有实例而立即退出
     if (g_app.hSingleInstanceMutex) {
