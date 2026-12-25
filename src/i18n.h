@@ -60,6 +60,7 @@ namespace fdrag {
     X(ErrInvalidName, L"名称不能为空，且不能包含 \\ 或 /。", L"The name cannot be empty or contain \\ or /.") \
     X(MenuOpenLocation, L"打开所在位置", L"Open file location") \
     X(MenuCopy, L"复制", L"Copy") \
+    X(MenuCopyText, L"复制文本", L"Copy text") \
     X(MenuCopyPath, L"复制完整路径", L"Copy full path") \
     X(MenuRemove, L"移出暂存区", L"Remove from shelf") \
     X(MsgUpToDateFmt, L"当前已是最新版本 (%s)。", L"You are already using the latest version (%s).") \

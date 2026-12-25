@@ -36,14 +36,69 @@ static const GUID kIID_IDataObject = {
 
 // ==================== 暂存窗 IDropTarget ====================
 
+constexpr size_t MAX_DRAG_TEXT_LEN = 65536; // 超过 64K 字符不接收，避免阻塞 UI 线程
+
 static DWORD EffectFromKeys(DWORD keys) {
     if (keys & MK_SHIFT) return DROPEFFECT_MOVE;
     return DROPEFFECT_COPY;
 }
 
+static bool DataObjectHasFormat(IDataObject* obj, CLIPFORMAT cf) {
+    if (!obj) return false;
+    FORMATETC fe{cf, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    return obj->QueryGetData(&fe) == S_OK;
+}
+
+// 读取 IDataObject 中的纯文本：优先 CF_UNICODETEXT，其次 CF_TEXT(ANSI)；过滤控制字符与 NUL
+static bool ReadDragText(IDataObject* obj, CLIPFORMAT cf, wstring& out) {
+    if (!obj) return false;
+    FORMATETC fe{cf, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM stg{};
+    if (FAILED(obj->GetData(&fe, &stg)) || !stg.hGlobal) {
+        if (stg.pUnkForRelease) ReleaseStgMedium(&stg);
+        return false;
+    }
+    SIZE_T bytes = GlobalSize(stg.hGlobal);
+    void* raw = GlobalLock(stg.hGlobal);
+    if (!raw) {
+        ReleaseStgMedium(&stg);
+        return false;
+    }
+    wstring wide;
+    if (cf == CF_UNICODETEXT) {
+        const wchar_t* p = static_cast<const wchar_t*>(raw);
+        SIZE_T maxChars = std::min<SIZE_T>(bytes / sizeof(wchar_t), MAX_DRAG_TEXT_LEN);
+        for (SIZE_T i = 0; i < maxChars && p[i] != L'\0'; ++i) wide.push_back(p[i]);
+    } else {
+        int len = MultiByteToWideChar(CP_ACP, 0, static_cast<const char*>(raw),
+                                      static_cast<int>(std::min<SIZE_T>(bytes, MAX_DRAG_TEXT_LEN * 2)),
+                                      nullptr, 0);
+        if (len > 0) {
+            wide.resize(static_cast<size_t>(len));
+            MultiByteToWideChar(CP_ACP, 0, static_cast<const char*>(raw),
+                                static_cast<int>(std::min<SIZE_T>(bytes, MAX_DRAG_TEXT_LEN * 2)),
+                                &wide[0], len);
+        }
+    }
+    GlobalUnlock(stg.hGlobal);
+    ReleaseStgMedium(&stg);
+
+    wstring clean;
+    clean.reserve(wide.size());
+    for (wchar_t ch : wide) {
+        if (ch == L'\0') break;
+        if (ch == L'\t' || ch == L'\r' || ch == L'\n' || ch >= 0x20) clean.push_back(ch);
+        if (clean.size() >= MAX_DRAG_TEXT_LEN) break;
+    }
+    out = std::move(clean);
+    return !out.empty();
+}
+
 class ShelfDropTarget : public IDropTarget {
 public:
     LONG refs = 1;
+    DWORD acceptEffect = DROPEFFECT_NONE;
+
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IDropTarget)) {
@@ -57,15 +112,20 @@ public:
     ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs)); }
     ULONG STDMETHODCALLTYPE Release() override { return static_cast<ULONG>(InterlockedDecrement(&refs)); }
     HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* obj, DWORD keys, POINTL, DWORD* effect) override {
-        FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-        *effect = (obj && obj->QueryGetData(&fe) == S_OK) ? EffectFromKeys(keys) : DROPEFFECT_NONE;
+        bool hasFiles = DataObjectHasFormat(obj, CF_HDROP);
+        bool hasText = DataObjectHasFormat(obj, CF_UNICODETEXT) || DataObjectHasFormat(obj, CF_TEXT);
+        acceptEffect = (hasFiles || hasText) ? EffectFromKeys(keys) : DROPEFFECT_NONE;
+        *effect = acceptEffect;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE DragOver(DWORD keys, POINTL, DWORD* effect) override {
-        *effect = EffectFromKeys(keys);
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD* effect) override {
+        *effect = acceptEffect;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE DragLeave() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DragLeave() override {
+        acceptEffect = DROPEFFECT_NONE;
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE Drop(IDataObject* obj, DWORD keys, POINTL, DWORD* effect) override {
         vector<wstring> paths;
         FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
@@ -82,12 +142,121 @@ public:
             }
             ReleaseStgMedium(&stg);
         }
-        if (!paths.empty()) ShelfAddPaths(paths);
-        *effect = paths.empty() ? DROPEFFECT_NONE : EffectFromKeys(keys);
+        if (!paths.empty()) {
+            ShelfAddPaths(paths);
+            *effect = EffectFromKeys(keys);
+            return S_OK;
+        }
+        wstring text;
+        if (ReadDragText(obj, CF_UNICODETEXT, text) || ReadDragText(obj, CF_TEXT, text)) {
+            ShelfAddText(text);
+            *effect = DROPEFFECT_COPY; // 文本拖入始终是复制，不产生移动语义
+            return S_OK;
+        }
+        *effect = DROPEFFECT_NONE;
         return S_OK;
     }
 };
 static ShelfDropTarget g_shelfTarget;
+
+// ==================== 纯文本拖出 IDataObject ====================
+
+class ShelfFormatEnum : public IEnumFORMATETC {
+public:
+    LONG refs = 1;
+    ULONG pos = 0;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IEnumFORMATETC)) {
+            *ppv = static_cast<IEnumFORMATETC*>(this); AddRef(); return S_OK;
+        }
+        *ppv = nullptr; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs)); }
+    ULONG STDMETHODCALLTYPE Release() override { return static_cast<ULONG>(InterlockedDecrement(&refs)); }
+    HRESULT STDMETHODCALLTYPE Next(ULONG celt, FORMATETC* rgelt, ULONG* pceltFetched) override {
+        if (!rgelt) return E_INVALIDARG;
+        ULONG done = 0;
+        if (pos == 0 && celt > 0) {
+            rgelt[0] = {CF_UNICODETEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+            pos = 1; done = 1;
+        }
+        if (pceltFetched) *pceltFetched = done;
+        return done == celt ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Skip(ULONG celt) override {
+        pos = std::min<ULONG>(1, pos + celt);
+        return pos >= 1 ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Reset() override { pos = 0; return S_OK; }
+    HRESULT STDMETHODCALLTYPE Clone(IEnumFORMATETC** ppenum) override {
+        if (!ppenum) return E_INVALIDARG;
+        auto* e = new ShelfFormatEnum();
+        e->pos = pos;
+        *ppenum = e;
+        return S_OK;
+    }
+};
+
+class ShelfTextDataObject : public IDataObject {
+public:
+    LONG refs = 1;
+    wstring text;
+    explicit ShelfTextDataObject(const wstring& t) : text(t) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IDataObject)) {
+            *ppv = static_cast<IDataObject*>(this); AddRef(); return S_OK;
+        }
+        *ppv = nullptr; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs)); }
+    ULONG STDMETHODCALLTYPE Release() override { return static_cast<ULONG>(InterlockedDecrement(&refs)); }
+    HRESULT STDMETHODCALLTYPE GetData(FORMATETC* pfe, STGMEDIUM* pstm) override {
+        if (!pfe || !pstm) return E_INVALIDARG;
+        if (pfe->cfFormat != CF_UNICODETEXT || pfe->dwAspect != DVASPECT_CONTENT ||
+            !(pfe->tymed & TYMED_HGLOBAL)) return DV_E_FORMATETC;
+        SIZE_T bytes = (text.size() + 1) * sizeof(wchar_t);
+        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (!mem) return STG_E_MEDIUMFULL;
+        if (wchar_t* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
+            memcpy(dst, text.c_str(), bytes);
+            GlobalUnlock(mem);
+        } else {
+            GlobalFree(mem);
+            return E_OUTOFMEMORY;
+        }
+        ZeroMemory(pstm, sizeof(*pstm));
+        pstm->hGlobal = mem;
+        pstm->tymed = TYMED_HGLOBAL;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* pfe) override {
+        if (!pfe) return E_INVALIDARG;
+        if (pfe->cfFormat == CF_UNICODETEXT &&
+            (pfe->dwAspect == DVASPECT_CONTENT || pfe->dwAspect == static_cast<DWORD>(-1)) &&
+            (pfe->tymed & TYMED_HGLOBAL)) return S_OK;
+        return DV_E_FORMATETC;
+    }
+    HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC* pfeIn, FORMATETC* pfeOut) override {
+        if (!pfeOut) return E_INVALIDARG;
+        *pfeOut = *pfeIn;
+        pfeOut->ptd = nullptr;
+        return DATA_S_SAMEFORMATETC;
+    }
+    HRESULT STDMETHODCALLTYPE SetData(FORMATETC*, STGMEDIUM*, BOOL) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD dir, IEnumFORMATETC** ppenum) override {
+        if (!ppenum) return E_INVALIDARG;
+        if (dir != DATADIR_GET) { *ppenum = nullptr; return E_NOTIMPL; }
+        *ppenum = new ShelfFormatEnum();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE DUnadvise(DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA**) override { return E_NOTIMPL; }
+};
 
 // ==================== 几何与命中测试 ====================
 
@@ -336,24 +505,43 @@ static void PaintShelf(HDC dc) {
         int iconX = card.left + ((card.right - card.left) - ICON_SIZE) / 2;
         int iconY = card.top + CARD_PAD_Y;
         int tw = 0, th = 0;
-        const void* thumb = item.paths.empty() ? nullptr : GetThumbnailData(item.paths[0], tw, th);
-        if (thumb) {
-            // 后台异步取得的内容缩略图，高质量缩放到 64x64（保留 alpha）
-            DrawThumbnailData(mem, iconX, iconY, ICON_SIZE, thumb, tw, th);
-        } else {
-            HICON icon = GetFileIcon(item.paths.empty() ? L"*" : item.paths[0], true);
-            if (icon) {
-                DrawIconCropped(mem, iconX, iconY, ICON_SIZE, icon);
+        if (item.kind == ShelfItemKind::Text) {
+            // 纯文本条目：绘制文档线条图标（主题配色，不额外引入 PNG 资源）
+            RECT badge{iconX + 8, iconY + 6, iconX + ICON_SIZE - 8, iconY + ICON_SIZE - 6};
+            RoundedRect(mem, badge, 12, c.badgeBg, CLR_NONE);
+            HPEN lp = CreatePen(PS_SOLID, 2, c.shelfTextDim);
+            HGDIOBJ olp = SelectObject(mem, lp);
+            int lx = badge.left + 7, rx = badge.right - 7;
+            int ly = badge.top + 13;
+            for (int row = 0; row < 3; ++row) {
+                int lineRight = lx + static_cast<int>((rx - lx) * (row == 0 ? 1.0 : (row == 1 ? 0.8 : 0.55)));
+                MoveToEx(mem, lx, ly + row * 10, nullptr);
+                LineTo(mem, lineRight, ly + row * 10);
+            }
+            SelectObject(mem, olp);
+            DeleteObject(lp);
+        }
+        const void* thumb = item.kind == ShelfItemKind::Text || item.paths.empty()
+                            ? nullptr : GetThumbnailData(item.paths[0], tw, th);
+        if (item.kind != ShelfItemKind::Text) {
+            if (thumb) {
+                // 后台异步取得的内容缩略图，高质量缩放到 64x64（保留 alpha）
+                DrawThumbnailData(mem, iconX, iconY, ICON_SIZE, thumb, tw, th);
             } else {
-                RECT badge{iconX + 6, iconY + 10, iconX + ICON_SIZE - 6, iconY + ICON_SIZE - 10};
-                RoundedRect(mem, badge, 16, c.badgeBg, CLR_NONE);
-                HFONT bf = MakeFont(12);
-                HGDIOBJ obf = SelectObject(mem, bf);
-                SetBkMode(mem, TRANSPARENT);
-                SetTextColor(mem, c.shelfTextDim);
-                DrawTextW(mem, Tr(StrId::BadgeFile), -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                SelectObject(mem, obf);
-                DeleteObject(bf);
+                HICON icon = GetFileIcon(item.paths.empty() ? L"*" : item.paths[0], true);
+                if (icon) {
+                    DrawIconCropped(mem, iconX, iconY, ICON_SIZE, icon);
+                } else {
+                    RECT badge{iconX + 6, iconY + 10, iconX + ICON_SIZE - 6, iconY + ICON_SIZE - 10};
+                    RoundedRect(mem, badge, 16, c.badgeBg, CLR_NONE);
+                    HFONT bf = MakeFont(12);
+                    HGDIOBJ obf = SelectObject(mem, bf);
+                    SetBkMode(mem, TRANSPARENT);
+                    SetTextColor(mem, c.shelfTextDim);
+                    DrawTextW(mem, Tr(StrId::BadgeFile), -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    SelectObject(mem, obf);
+                    DeleteObject(bf);
+                }
             }
         }
 
@@ -398,7 +586,13 @@ static wstring TooltipText() {
     wstring text;
     int idx = g_app.hoverItem;
     if (idx >= 0 && idx < static_cast<int>(g_app.items.size())) {
-        for (const auto& p : g_app.items[idx].paths) {
+        const auto& item = g_app.items[idx];
+        if (item.kind == ShelfItemKind::Text) {
+            // 悬停展示完整纯文本（上限 8000 字符，避免极大 tooltip）
+            text = item.textContent.substr(0, 8000);
+            return text;
+        }
+        for (const auto& p : item.paths) {
             if (!text.empty()) text += L"\n";
             text += p;
         }
@@ -532,11 +726,35 @@ void ShelfAddPaths(const vector<wstring>& rawPaths) {
     else RefreshShelf();
 }
 
+void ShelfAddText(const wstring& raw) {
+    wstring text = raw.substr(0, MAX_DRAG_TEXT_LEN);
+    if (text.empty()) return;
+    for (const auto& item : g_app.items) {
+        if (item.kind == ShelfItemKind::Text && item.textContent == text) return; // 去重
+    }
+    ShelfItem item;
+    item.kind = ShelfItemKind::Text;
+    item.textContent = text;
+    item.displayName = TextSummaryLine(text);
+    if (item.displayName.empty()) item.displayName = L" ";
+    g_app.items.insert(g_app.items.begin(), std::move(item));
+    g_app.scrollY = 0;
+    g_app.hoverItem = g_app.hoverClose = -1;
+    SaveItems();
+    RecomputeShelfRects();
+    KillTimer(g_app.hwndHost, IDT_HIDE_CHECK);
+    g_app.emptyHideLeaveStart = 0;
+    DebugLog("ShelfAddText len=%zu", text.size());
+    if (!g_app.shelfVisible) ShowShelf(false);
+    else RefreshShelf();
+}
+
 // 清理指向已删除文件的条目；分组条目仅移除缺失路径并同步「N 个项目」名称
 void PruneMissingItems() {
     // 先只读扫描：全部路径都有效时立即返回，避免无谓拷贝/移动（也不动 g_app.items）
     bool anyMissing = false;
     for (const auto& item : g_app.items) {
+        if (item.kind == ShelfItemKind::Text) continue;
         for (const auto& p : item.paths) {
             if (!PathExists(p)) { anyMissing = true; break; }
         }
@@ -605,6 +823,7 @@ void ShelfClear() {
 
 void ShelfOpenContaining(int index) {
     if (index < 0 || index >= static_cast<int>(g_app.items.size())) return;
+    if (g_app.items[index].kind != ShelfItemKind::File) return;
     for (const auto& path : g_app.items[index].paths) {
         wstring parent = path;
         size_t pos = parent.find_last_of(L"\\/");
@@ -625,7 +844,28 @@ void ShelfOpenContaining(int index) {
 
 void ShelfCopyToClipboard(int index) {
     if (index < 0 || index >= static_cast<int>(g_app.items.size())) return;
-    const auto& paths = g_app.items[index].paths;
+    const auto& item = g_app.items[index];
+    if (item.kind == ShelfItemKind::Text) {
+        size_t bytes = (item.textContent.size() + 1) * sizeof(wchar_t);
+        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (!mem) return;
+        if (wchar_t* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
+            memcpy(dst, item.textContent.c_str(), bytes);
+            GlobalUnlock(mem);
+            if (OpenClipboard(g_app.hwndMain)) {
+                EmptyClipboard();
+                if (SetClipboardData(CF_UNICODETEXT, mem)) {
+                    CloseClipboard();
+                    DebugLog("CopyText idx=%d len=%zu", index, item.textContent.size());
+                    return;
+                }
+                CloseClipboard();
+            }
+        }
+        GlobalFree(mem);
+        return;
+    }
+    const auto& paths = item.paths;
     size_t bytes = sizeof(DROPFILES);
     for (const auto& p : paths) bytes += (p.size() + 1) * sizeof(wchar_t);
     bytes += sizeof(wchar_t);
@@ -655,6 +895,7 @@ void ShelfCopyToClipboard(int index) {
 
 void ShelfCopyFullPathToClipboard(int index) {
     if (index < 0 || index >= static_cast<int>(g_app.items.size())) return;
+    if (g_app.items[index].kind != ShelfItemKind::File) return;
     const auto& paths = g_app.items[index].paths;
     if (paths.size() != 1) return;
     const wstring& path = paths[0];
@@ -761,6 +1002,7 @@ static void InlineEditFinish(bool commit) {
 void ShelfRename(int index) {
     if (g_inlineEdit) InlineEditFinish(false);
     if (index < 0 || index >= static_cast<int>(g_app.items.size())) return;
+    if (g_app.items[index].kind != ShelfItemKind::File) return;
     if (g_app.items[index].paths.size() != 1) return;
 
     int w = g_app.settings.shelfWidth;
@@ -800,6 +1042,17 @@ void ShelfRename(int index) {
 void ShelfDragOut(int index, DWORD keyState) {
     if (index < 0 || index >= static_cast<int>(g_app.items.size())) return;
     ShelfItem item = g_app.items[index];
+    if (item.kind == ShelfItemKind::Text) {
+        // 纯文本条目：以 CF_UNICODETEXT 拖出，目标决定放置；文本始终为复制语义
+        ShelfTextDataObject dataObj(item.textContent);
+        DWORD allowed = DROPEFFECT_COPY;
+        (void)keyState;
+        if (!g_app.settings.keepItemAfterDragOut) ShelfRemoveItem(index);
+        DWORD effect = DROPEFFECT_NONE;
+        HRESULT dropHr = SHDoDragDrop(g_app.hwndMain, &dataObj, nullptr, allowed, &effect);
+        DebugLog("SHDoDragDrop(text) hr=0x%08X effect=%u", static_cast<unsigned>(dropHr), effect);
+        return;
+    }
     vector<PIDLIST_ABSOLUTE> pidls;
     bool ok = true;
     for (const auto& p : item.paths) {
@@ -886,12 +1139,16 @@ void ShelfDragOut(int index, DWORD keyState) {
 void ShelfShowContextMenu(int index, POINT pt) {
     if (index < 0 || index >= static_cast<int>(g_app.items.size())) return;
     g_app.contextItem = index;
+    const auto& item = g_app.items[index];
+    bool isText = item.kind == ShelfItemKind::Text;
+    bool singleFile = !isText && item.paths.size() == 1;
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, IDM_ITEM_OPEN, Tr(StrId::MenuOpenLocation));
-    AppendMenuW(menu, MF_STRING, IDM_ITEM_COPY, Tr(StrId::MenuCopy));
-    AppendMenuW(menu, g_app.items[index].paths.size() == 1 ? MF_STRING : MF_GRAYED,
+    AppendMenuW(menu, isText ? MF_GRAYED : MF_STRING, IDM_ITEM_OPEN, Tr(StrId::MenuOpenLocation));
+    AppendMenuW(menu, MF_STRING, IDM_ITEM_COPY,
+                isText ? Tr(StrId::MenuCopyText) : Tr(StrId::MenuCopy));
+    AppendMenuW(menu, singleFile ? MF_STRING : MF_GRAYED,
                 IDM_ITEM_COPY_PATH, Tr(StrId::MenuCopyPath));
-    AppendMenuW(menu, g_app.items[index].paths.size() == 1 ? MF_STRING : MF_GRAYED,
+    AppendMenuW(menu, singleFile ? MF_STRING : MF_GRAYED,
                 IDM_ITEM_RENAME, Tr(StrId::RenameTitle));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IDM_ITEM_REMOVE, Tr(StrId::MenuRemove));

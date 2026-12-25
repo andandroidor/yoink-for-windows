@@ -16,8 +16,8 @@
 namespace fdrag {
 
 // ---- 应用版本（与 GitHub Release tag vX.Y.Z 保持一致） ----
-constexpr const char* APP_VERSION = "1.0.4";
-constexpr const wchar_t* APP_VERSION_W = L"1.0.4";
+constexpr const char* APP_VERSION = "1.0.5";
+constexpr const wchar_t* APP_VERSION_W = L"1.0.5";
 
 // ---- 自定义消息 ----
 constexpr UINT WM_APP_DRAG_CONFIRMED = WM_APP + 2;
@@ -103,9 +103,13 @@ enum class UpdateResult {
     NoPermission = 4,
 };
 
+enum class ShelfItemKind { File = 0, Text = 1 };
+
 struct ShelfItem {
-    std::vector<std::wstring> paths;
-    std::wstring displayName;
+    ShelfItemKind kind = ShelfItemKind::File;
+    std::vector<std::wstring> paths;   // 仅 File 条目有效
+    std::wstring displayName;          // File: 文件名 / Text: 首行摘要
+    std::wstring textContent;          // 仅 Text 条目有效（完整纯文本）
 };
 
 struct ThemeColors {
@@ -160,6 +164,7 @@ std::wstring Utf8ToWide(const std::string& s);
 std::string WideToUtf8(const std::wstring& s);
 std::wstring NormalizePath(const std::wstring& p);
 std::wstring FileNameOf(const std::wstring& p);
+std::wstring TextSummaryLine(const std::wstring& text);
 bool PathExists(const std::wstring& p);
 std::wstring GetDataDir();
 bool ReadFileUtf8(const std::wstring& path, std::string& out);
@@ -201,6 +206,7 @@ void HideShelf(bool animate);
 void ScheduleEmptyHideCheck();
 void RefreshShelf();
 void ShelfAddPaths(const std::vector<std::wstring>& paths);
+void ShelfAddText(const std::wstring& text);
 void PruneMissingItems();
 void ShelfRemoveItem(int index);
 void ShelfClear();

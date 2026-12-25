@@ -225,6 +225,15 @@ void SaveSettings() {
     WriteFileUtf8Atomic(GetDataDir() + L"\\settings.json", out);
 }
 
+wstring TextSummaryLine(const wstring& text) {
+    size_t end = text.find_first_of(L"\r\n");
+    wstring line = (end == wstring::npos) ? text : text.substr(0, end);
+    size_t b = 0, e = line.size();
+    while (b < e && (line[b] == L' ' || line[b] == L'\t')) ++b;
+    while (e > b && (line[e - 1] == L' ' || line[e - 1] == L'\t')) --e;
+    return line.substr(b, e - b);
+}
+
 void LoadItems() {
     g_app.items.clear();
     string raw;
@@ -234,6 +243,18 @@ void LoadItems() {
     for (const auto& e : j.arr) {
         if (e.type != Json::Type::Object) continue;
         ShelfItem item;
+        const Json* kind = e.Find("Kind");
+        if (kind && kind->type == Json::Type::String && kind->str == "Text") {
+            const Json* txt = e.Find("Text");
+            if (!txt || txt->type != Json::Type::String || txt->str.empty()) continue;
+            item.kind = ShelfItemKind::Text;
+            item.textContent = Utf8ToWide(txt->str);
+            const Json* name = e.Find("DisplayName");
+            item.displayName = name ? Utf8ToWide(name->AsString()) : TextSummaryLine(item.textContent);
+            if (item.displayName.empty()) item.displayName = TextSummaryLine(item.textContent);
+            g_app.items.push_back(std::move(item));
+            continue;
+        }
         const Json* paths = e.Find("Paths");
         if (paths && paths->type == Json::Type::Array) {
             for (const auto& p : paths->arr)
@@ -253,6 +274,10 @@ void SaveItems() {
         for (const auto& p : item.paths) paths.arr.push_back(Json::String(WideToUtf8(p)));
         o.obj.emplace_back("Paths", std::move(paths));
         o.obj.emplace_back("DisplayName", Json::String(WideToUtf8(item.displayName)));
+        if (item.kind == ShelfItemKind::Text) {
+            o.obj.emplace_back("Kind", Json::String("Text"));
+            o.obj.emplace_back("Text", Json::String(WideToUtf8(item.textContent)));
+        }
         arr.arr.push_back(std::move(o));
     }
     string out;
@@ -647,9 +672,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     // 仅用于界面核对：--preview 载入示例条目并直接展示暂存区，不写入用户数据文件
     if (preview) {
         if (forceDark) g_app.settings.theme = ThemeMode::Dark;
-        ShelfItem a{{L"C:\\Windows\\System32\\notepad.exe"}, L"notepad.exe"};
-        ShelfItem b{{L"C:\\Windows\\System32\\mspaint.exe"}, L"mspaint.exe"};
-        ShelfItem c{{L"C:\\Windows\\win.ini"}, L"win.ini"};
+        ShelfItem a{ShelfItemKind::File, {L"C:\\Windows\\System32\\notepad.exe"}, L"notepad.exe", {}};
+        ShelfItem b{ShelfItemKind::File, {L"C:\\Windows\\System32\\mspaint.exe"}, L"mspaint.exe", {}};
+        ShelfItem c{ShelfItemKind::File, {L"C:\\Windows\\win.ini"}, L"win.ini", {}};
         g_app.items = {a, b, c};
         ShowShelf(false);
     }
