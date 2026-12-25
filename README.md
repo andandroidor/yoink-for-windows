@@ -63,6 +63,10 @@ build.bat
 
 本项目为独立实现的 Win32 原生工具，设计灵感来自 macOS 的 Yoink 与开源实现 Woink（`volkov-danil/woink`），与上述项目作者无关联或隶属关系。图形资源与代码仅用于本地个人使用与学习。
 
+*感谢您在能力范围内通过Alipay捐赠开发者*
+
+![qr](Assets/donate.png)
+
 ---
 
 ## English
@@ -93,3 +97,6 @@ Settings are grouped into three tabs: **通用 (General)**, **暂存区 (Shelf)*
 ### Credits
 
 This is an independent native Win32 implementation inspired by Yoink for macOS and the open-source project Woink (`volkov-danil/woink`); it is not affiliated with either project.
+
+*If you are able to do so, please consider supporting the developer via a donation through Alipay.*
+
