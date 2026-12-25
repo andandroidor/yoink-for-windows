@@ -1,4 +1,4 @@
-[English](README.md)
+[English](README.md) · [![Release](https://img.shields.io/github/v/release/andandroidor/yoink-for-windows)](https://github.com/andandroidor/yoink-for-windows/releases/latest)
 
 ![show](show.gif)
 
