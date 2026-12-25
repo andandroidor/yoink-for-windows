@@ -1,4 +1,4 @@
-![show](.\show.gif)
+![show](show.gif)
 
 # Yoink For Windows
 
@@ -13,6 +13,7 @@ A native file-shelf utility for Windows: drag a file anywhere and a slim shelf s
 ### 功能特性
 
 - **拖放即显示**：检测到系统 OLE 拖放（通过 `CLIPBRDWNDCLASS` 捕获轮询）时自动滑出暂存区，空状态且鼠标离开 2 秒后自动收起。
+- **文字片段暂存**：支持从浏览器、编辑器、Office 等来源拖入纯文本（`CF_UNICODETEXT` / `CF_TEXT`，忽略 HTML/RTF），以不落盘的纯文本卡片展示，可复制文本或再拖出到编辑器/网页。
 - **高清缩略图**：后台线程通过 `IShellItemImageFactory` 获取 256px 内容缩略图，GDI+ 高质量缩放并等比留白；图标回退到 `SHIL_JUMBO`，对透明留白过多的图标自动裁剪放大。
 - **拖出集成 Shell**：使用 `SHCreateDataObject` + `SHDoDragDrop` 配合系统内置拖放源，保留「复制到 / 移动到 XXX」等原生提示。
 - **条目操作**：打开所在位置、复制文件、复制完整路径、重命名、移出暂存区；支持多文件合并为一组、滚轮滚动浏览全部条目。
@@ -40,7 +41,7 @@ YoinkForWindows/
 
 ### 编译与运行
 
-依赖：Visual Studio 2022 BuildTools（MSVC x64）与 Windows SDK `10.0.26100.0`（路径可在 `build.bat` 顶部修改）。
+依赖：Visual Studio 2022 BuildTools（MSVC x64）与 Windows SDK。`build.bat` 通过 `vswhere` 自动探测最新 MSVC 工具集与 Windows SDK，无需手工修改路径。
 
 在工程根目录执行：
 
@@ -48,14 +49,14 @@ YoinkForWindows/
 build.bat
 ```
 
-生成 `YoinkForWindows.exe`。
+生成带版本号的 `YoinkForWindows-V<version>.exe`（版本号取自 `src/app.h` 的 `APP_VERSION`，当前为 `YoinkForWindows-V1.0.5.exe`）。
 
 ### 设置、数据存储与旧版迁移
 
 - 设置窗口分「通用」「暂存区」「关于」三页，修改即时生效并自动保存。
 - 数据目录：`%LOCALAPPDATA%\YoinkForWindows\`
   - `settings.json`：主题、开机启动、托盘图标、停靠位置、宽度、边距、高度档位等
-  - `YoinkForWindows.json`：暂存条目列表（路径与显示名）
+  - `YoinkForWindows.json`：暂存条目列表（路径与显示名；纯文本条目使用 `"Kind": "Text"` 与 `"Text"` 字段，缺省 `Kind` 视为文件条目，兼容旧数据）
 - 开机启动项：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\YoinkForWindows`
 
 ### 起源与致谢
@@ -71,6 +72,7 @@ build.bat
 Yoink For Windows is a Win32 C++17 file shelf: detect an OS drag operation, pop up a slim shelf at the screen edge, hold the files, and drag them out to their destination with native Shell feedback.
 
 - **Show on drag**: polls OLE drag state via `CLIPBRDWNDCLASS` capture; auto-hides 2 seconds after the shelf becomes empty and the cursor leaves.
+- **Plain text snippets**: drag plain text from browsers, editors or Office into text cards (`CF_UNICODETEXT` / `CF_TEXT`, HTML/RTF ignored) without creating temp files; copy the text or drag it back out to editors/web pages.
 - **High-DPI thumbnails**: background STA thread using `IShellItemImageFactory` (256px) with GDI+ scaling, `SHIL_JUMBO` icon fallback, and transparent-padding crop for sparse icons.
 - **Native drag-out**: `SHCreateDataObject` + `SHDoDragDrop` with the built-in Shell drop source for "Copy to / Move to ..." feedback.
 - **Item actions**: Open containing folder, Copy, Copy full path, Rename, Remove; multi-file grouping and mouse-wheel scrolling.
@@ -80,13 +82,13 @@ Yoink For Windows is a Win32 C++17 file shelf: detect an OS drag operation, pop 
 
 ### Build
 
-Requires Visual Studio 2022 BuildTools (MSVC x64) and Windows SDK `10.0.26100.0`; adjust the paths at the top of `build.bat` if needed. Run `build.bat` from the project root to produce `YoinkForWindows.exe`.
+Requires Visual Studio 2022 BuildTools (MSVC x64) and Windows SDK. `build.bat` auto-detects the latest MSVC toolset and Windows SDK via `vswhere`, so no manual path setup is needed. Run `build.bat` from the project root to produce `YoinkForWindows-V<version>.exe` (version from `APP_VERSION` in `src/app.h`, currently `YoinkForWindows-V1.0.5.exe`).
 
 Optional flags: `--preview` (load sample items without writing user data), `--dark` (force dark theme in preview), `--settings` (open settings on launch), `--log` (write diagnostics to `%TEMP%\YoinkForWindows_debug.log`).
 
 ### Settings & Data
 
-Settings are grouped into three tabs: **通用 (General)**, **暂存区 (Shelf)**, **关于 (About)**; changes take effect immediately and are saved automatically. Data lives in `%LOCALAPPDATA%\YoinkForWindows\` (`settings.json`, `YoinkForWindows.json`), with the Run key `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\YoinkForWindows`.
+Settings are grouped into three tabs: **通用 (General)**, **暂存区 (Shelf)**, **关于 (About)**; changes take effect immediately and are saved automatically. Data lives in `%LOCALAPPDATA%\YoinkForWindows\` (`settings.json`, `YoinkForWindows.json`), with the Run key `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\YoinkForWindows`. Text items are stored with `"Kind": "Text"` and `"Text"` fields; entries without `Kind` are treated as file items for backward compatibility.
 
 ### Credits
 
