@@ -1,3 +1,5 @@
+![show](.\show.gif)
+
 # Yoink For Windows
 
 Windows 原生文件暂存区工具：拖放文件时在屏幕边缘弹出窄条暂存架，临时收纳文件，再拖到目标位置。使用 Win32 C++17 编写，不依赖 .NET 或第三方运行时。
