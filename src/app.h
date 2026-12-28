@@ -16,8 +16,8 @@
 namespace fdrag {
 
 // ---- 应用版本（与 GitHub Release tag vX.Y.Z 保持一致） ----
-constexpr const char* APP_VERSION = "1.0.5";
-constexpr const wchar_t* APP_VERSION_W = L"1.0.5";
+constexpr const char* APP_VERSION = "1.0.6";
+constexpr const wchar_t* APP_VERSION_W = L"1.0.6";
 
 // ---- 自定义消息 ----
 constexpr UINT WM_APP_DRAG_CONFIRMED = WM_APP + 2;
@@ -31,6 +31,8 @@ constexpr UINT WM_APP_DONATE_IMAGE   = WM_APP + 12;
 constexpr UINT WM_APP_THUMB_READY    = WM_APP + 13;
 constexpr UINT WM_APP_THEME_REFRESH  = WM_APP + 14;
 constexpr UINT WM_APP_UPDATE_RESULT  = WM_APP + 15;
+constexpr UINT WM_APP_WEB_IMAGE_READY = WM_APP + 16;
+constexpr UINT WM_APP_CACHE_REFRESH  = WM_APP + 17;
 
 // ---- 定时器 ----
 constexpr UINT_PTR IDT_DRAG_POLL = 1;
@@ -67,6 +69,7 @@ constexpr UINT IDC_DONATE          = 3013;
 constexpr UINT IDC_OK              = 3014;
 constexpr UINT IDC_HEIGHT_MODE     = 3018;
 constexpr UINT IDC_LANGUAGE        = 3019;
+constexpr UINT IDC_CLEAR_CACHE     = 3020;
 
 enum class ShelfHeightMode { Max = 0, Three = 1, Min = 2 };
 enum class DockEdge { LeftTop = 0, LeftCenter = 1, LeftBottom = 2, RightTop = 3, RightCenter = 4, RightBottom = 5 };
@@ -181,6 +184,7 @@ void ClearIconCache();
 bool StartThumbnailLoader();
 void StopThumbnailLoader();
 void RequestThumbnail(const std::wstring& path);
+void InvalidateThumbnail(const std::wstring& path);
 void RequestThumbnailsForAllItems();
 bool TakeReadyThumbnails();
 const void* GetThumbnailData(const std::wstring& path, int& width, int& height);
@@ -219,6 +223,12 @@ void ShelfRename(int index);
 
 void OpenSettingsWindow();
 void OnSettingsChanged();
+
+struct WebImageResult;
+bool HasWebImageFormat(IDataObject* obj);
+bool HandleWebImageDrop(IDataObject* obj);
+void OnWebImageResult(WebImageResult* result);
+void StopWebImageLoader();
 
 extern UpdateInfo g_updateInfo;
 void StartUpdateCheck(bool manual);

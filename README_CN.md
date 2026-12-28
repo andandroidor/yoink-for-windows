@@ -10,7 +10,8 @@ Windows 原生文件暂存区工具：拖放文件时在屏幕边缘弹出窄条
 
 ## 功能特性
 
-- **拖放即显示**：检测到系统 OLE 拖放（通过 `CLIPBRDWNDCLASS` 捕获轮询）时自动滑出暂存区，空状态且鼠标离开 2 秒后自动收起。
+- **拖放即显示**：检测到系统 OLE 拖放（通过 `CLIPBRDWNDCLASS` 捕获轮询）时自动滑出暂存区，多屏环境下自动跟随鼠标所在显示器；空状态且鼠标离开 2 秒后自动收起。
+- **网页图片暂存**：从浏览器拖入网页图片时，解析 `HTML Format` / `text/html` / `text/uri-list` / 图片直链并后台异步下载（支持 `data:image` 内联图片；无可用地址时回退到 `CF_DIBV5` / `CF_DIB` / `CF_BITMAP` 位图编码 PNG），保存到 `%LOCALAPPDATA%\YoinkForWindows\Images\`，按普通文件条目展示，可复制、重命名、打开所在位置或再拖出；松手瞬间先显示「下载中…」占位卡片，下载完成后自动原地替换为真实图片，失败则降级为 URL 文本卡片。多张图片合并为一组条目。
 - **文字片段暂存**：支持从浏览器、编辑器、Office 等来源拖入纯文本（`CF_UNICODETEXT` / `CF_TEXT`，忽略 HTML/RTF），以不落盘的纯文本卡片展示，可复制文本或再拖出到编辑器/网页。
 - **高清缩略图**：后台线程通过 `IShellItemImageFactory` 获取 256px 内容缩略图，GDI+ 高质量缩放并等比留白；图标回退到 `SHIL_JUMBO`，对透明留白过多的图标自动裁剪放大。
 - **拖出集成 Shell**：使用 `SHCreateDataObject` + `SHDoDragDrop` 配合系统内置拖放源，保留「复制到 / 移动到 XXX」等原生提示。
@@ -34,6 +35,7 @@ YoinkForWindows/
     shelf_window.cpp          # 暂存区窗口、绘制、命中测试、拖入拖出、右键菜单、tooltip
     settings_window.cpp       # 设置窗口、关于页
     thumbnail.cpp             # 后台异步缩略图加载与高清图标绘制
+    web_image.h / web_image.cpp # 网页图片 URL 解析、后台下载、位图转 PNG
     json.h                    # 轻量 JSON 解析/序列化
 ```
 
@@ -47,14 +49,15 @@ YoinkForWindows/
 build.bat
 ```
 
-生成带版本号的 `YoinkForWindows-V<version>.exe`（版本号取自 `src/app.h` 的 `APP_VERSION`，当前为 `YoinkForWindows-V1.0.5.exe`）。
+生成带版本号的 `YoinkForWindows-V<version>.exe`（版本号取自 `src/app.h` 的 `APP_VERSION`，当前为 `YoinkForWindows-V1.0.6.exe`）。
 
 ## 设置、数据存储与旧版迁移
 
-- 设置窗口分「通用」「暂存区」「关于」三页，修改即时生效并自动保存。
+- 设置窗口分「通用」「暂存区」「关于」三页，修改即时生效并自动保存；「暂存区」页显示 `Images\` 图片缓存总大小与可清理大小，并提供「清理缓存」按钮删除未被暂存区引用的缓存图片。
 - 数据目录：`%LOCALAPPDATA%\YoinkForWindows\`
   - `settings.json`：主题、开机启动、托盘图标、停靠位置、宽度、边距、高度档位等
   - `YoinkForWindows.json`：暂存条目列表（路径与显示名；纯文本条目使用 `"Kind": "Text"` 与 `"Text"` 字段，缺省 `Kind` 视为文件条目，兼容旧数据）
+  - `Images\`：从网页拖入的图片落盘目录（已删除的文件由自动清理逻辑移出暂存区）
 - 开机启动项：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\YoinkForWindows`
 
 ## 起源与致谢

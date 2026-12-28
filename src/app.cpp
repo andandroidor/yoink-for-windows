@@ -1,6 +1,7 @@
 #include "app.h"
 #include "i18n.h"
 #include "json.h"
+#include "web_image.h"
 #include <gdiplus.h>
 #include <commoncontrols.h>
 #include <algorithm>
@@ -474,8 +475,30 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             KillTimer(hwnd, IDT_HIDE_CHECK);
             g_app.emptyHideLeaveStart = 0;
             g_app.dragging = true;
-            // 已显示时不再重播滑入动画，也不重新定位；仅首次显示时触发
-            if (g_app.shelfVisible) return 0;
+            // 已显示时不重播滑入动画，但要跟随当前鼠标所在显示器：
+            // 多屏环境下若之前在副屏显示且暂存区非空（不会自动隐藏），
+            // 切回主屏拖拽时窗口会留在副屏导致"看不到暂存区"
+            if (g_app.shelfVisible) {
+                RecomputeShelfRects();
+                RECT cur{};
+                GetWindowRect(g_app.hwndMain, &cur);
+                int w = g_app.dockRect.right - g_app.dockRect.left;
+                int h = g_app.dockRect.bottom - g_app.dockRect.top;
+                if (cur.left != g_app.dockRect.left || cur.top != g_app.dockRect.top ||
+                    cur.right - cur.left != w || cur.bottom - cur.top != h) {
+                    if (g_app.animating) {
+                        KillTimer(g_app.hwndMain, IDT_ANIM);
+                        g_app.animating = false;
+                    }
+                    SetWindowPos(g_app.hwndMain, nullptr, g_app.dockRect.left, g_app.dockRect.top, w, h,
+                                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    InvalidateRect(g_app.hwndMain, nullptr, FALSE);
+                    DebugLog("DragConfirmed relocated shelf to (%ld,%ld,%ld,%ld)",
+                             g_app.dockRect.left, g_app.dockRect.top,
+                             g_app.dockRect.right, g_app.dockRect.bottom);
+                }
+                return 0;
+            }
             ShowShelf(true);
             return 0;
         }
@@ -556,6 +579,10 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             OnUpdateResult(static_cast<UpdateResult>(wp), lp != 0);
             return 0;
 
+        case WM_APP_WEB_IMAGE_READY:
+            OnWebImageResult(reinterpret_cast<WebImageResult*>(lp));
+            return 0;
+
         case WM_APP_TRAY:
             if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_LBUTTONUP) {
                 POINT pt{};
@@ -583,6 +610,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
 
         case WM_DESTROY:
+            StopWebImageLoader();
             StopDragWatcher();
             TrayDestroy();
             PostQuitMessage(0);
@@ -661,6 +689,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         return 1;
     }
     PruneMissingItems();
+    CleanupPendingPlaceholders();
     TrayInit();
     if (!StartDragWatcher()) {
         MessageBoxW(nullptr, Tr(StrId::ErrDragWatcher), L"Yoink For Windows", MB_ICONWARNING);

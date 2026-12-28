@@ -1,5 +1,6 @@
 #include "app.h"
 #include "i18n.h"
+#include "web_image.h"
 #include <gdiplus.h>
 #include <algorithm>
 #include <cstring>
@@ -24,6 +25,23 @@ enum class UpdateStatusKind { Prompt, Checking, UpToDate, Available, CheckFailed
 static UpdateStatusKind g_updateStatusKind = UpdateStatusKind::Prompt;
 static wstring g_updateStatusVersion;
 static wstring g_updateStatus;
+
+static ImageCacheStats g_cacheStats;
+static wstring g_cacheNotice;
+
+static wstring FormatByteSize(ULONGLONG bytes) {
+    wchar_t buf[64];
+    if (bytes < 1024) swprintf_s(buf, L"%llu B", bytes);
+    else if (bytes < 1024ULL * 1024) swprintf_s(buf, L"%.1f KB", bytes / 1024.0);
+    else if (bytes < 1024ULL * 1024 * 1024) swprintf_s(buf, L"%.2f MB", bytes / (1024.0 * 1024.0));
+    else swprintf_s(buf, L"%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+    return buf;
+}
+
+static void RefreshCacheInfo(HWND dlg) {
+    g_cacheStats = GetImageCacheStats();
+    InvalidateRect(dlg, nullptr, FALSE);
+}
 
 static void RebuildUpdateStatus() {
     switch (g_updateStatusKind) {
@@ -219,7 +237,10 @@ static void RefreshLanguageUI(HWND dlg) {
     }
     if (HWND btn = GetDlgItem(dlg, IDC_CHECK_UPDATE))
         SetWindowTextW(btn, Tr(g_updateChecking ? StrId::CheckingButton : StrId::CheckUpdate));
+    if (HWND btn = GetDlgItem(dlg, IDC_CLEAR_CACHE))
+        SetWindowTextW(btn, Tr(StrId::ClearCache));
     RebuildUpdateStatus();
+    RefreshCacheInfo(dlg);
     RefreshAllSettingsUI(dlg);
 }
 
@@ -295,6 +316,7 @@ static void ApplyControls(HWND dlg) {
 
 static void SwitchTab(HWND dlg, int tab) {
     g_activeTab = tab;
+    if (tab == 1) RefreshCacheInfo(dlg);
     for (auto& kv : g_tabControls)
         ShowWindow(kv.first, (kv.second < 0 || kv.second == tab) ? SW_SHOW : SW_HIDE);
     // 自绘 Tab 按钮需要显式重绘，否则旧选中态下划线残留、新选中项不更新
@@ -332,6 +354,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
             AddCheck(dlg, IDC_KEEP_AFTER, 248, Tr(StrId::KeepAfterDragOut),
                      g_app.settings.keepItemAfterDragOut, 1);
             AddCheck(dlg, IDC_GROUP_FILES, 278, Tr(StrId::GroupMultipleFiles), g_app.settings.groupMultipleFiles, 1);
+
+            HWND clearCache = AddCtrl(dlg, L"BUTTON", Tr(StrId::ClearCache), BS_PUSHBUTTON | WS_TABSTOP,
+                                      162, 372, 150, 28, IDC_CLEAR_CACHE, 1);
+            SubclassDarkControl(clearCache, 2);
+            RefreshCacheInfo(dlg);
 
             HWND upd = AddCtrl(dlg, L"BUTTON", Tr(StrId::CheckUpdate), BS_PUSHBUTTON | WS_TABSTOP,
                                310, 198, 180, 28, IDC_CHECK_UPDATE, 2);
@@ -391,6 +418,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
                 DrawTextAt(dc, Tr(StrId::SectionEdgeMargin), 162, 188, 300, 20, g_fontLabel, sc.sectionText);
                 swprintf_s(buf, L"%d px", SliderVal(dlg, IDC_MARGIN_SLIDER));
                 DrawTextAt(dc, buf, 450, 188, 72, 20, g_fontLabel, sc.text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                DrawTextAt(dc, Tr(StrId::SectionCache), 162, 316, 300, 20, g_fontLabel, sc.sectionText);
+                wstring sizeText = TrFmt(StrId::CacheSizeFmt, FormatByteSize(g_cacheStats.totalBytes));
+                DrawTextAt(dc, sizeText.c_str(), 162, 342, 440, 20, g_fontLabel, sc.text);
+                wstring hintText = !g_cacheNotice.empty()
+                    ? g_cacheNotice
+                    : TrFmt(StrId::CacheCleanableFmt, FormatByteSize(g_cacheStats.cleanableBytes));
+                DrawTextAt(dc, hintText.c_str(), 162, 408, 460, 20, g_fontHint, sc.hintText);
             } else {
                 // 关于页内容以右侧内容区（x=141..660，中心 400）水平居中
                 HICON appIcon = reinterpret_cast<HICON>(LoadImageW(g_app.hInst, MAKEINTRESOURCE(IDI_APP),
@@ -479,6 +513,12 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
         case WM_APP_THEME_REFRESH:
             RefreshAllSettingsUI(dlg);
             return 0;
+        case WM_APP_CACHE_REFRESH:
+            RefreshCacheInfo(dlg);
+            return 0;
+        case WM_ACTIVATE:
+            if (LOWORD(wp) != WA_INACTIVE) RefreshCacheInfo(dlg);
+            break;
         case WM_APP_UPDATE_RESULT: {
             g_updateChecking = false;
             HWND btn = GetDlgItem(dlg, IDC_CHECK_UPDATE);
@@ -510,6 +550,17 @@ static LRESULT CALLBACK SettingsWndProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp
             UINT id = LOWORD(wp);
             UINT code = HIWORD(wp);
             if (id >= IDC_TAB0 && id <= IDC_TAB2) { SwitchTab(dlg, id - IDC_TAB0); return 0; }
+            if (id == IDC_CLEAR_CACHE) {
+                ULONGLONG before = g_cacheStats.totalBytes;
+                int deleted = ClearImageCache();
+                RefreshCacheInfo(dlg);
+                ULONGLONG freed = before >= g_cacheStats.totalBytes ? before - g_cacheStats.totalBytes : 0;
+                g_cacheNotice = deleted > 0
+                    ? TrFmt(StrId::CacheClearedFmt, FormatByteSize(freed))
+                    : Tr(StrId::CacheNothingToClean);
+                InvalidateRect(dlg, nullptr, FALSE);
+                return 0;
+            }
             if (id == IDC_CHECK_UPDATE) {
                 if (g_updateChecking) return 0;
                 g_updateChecking = true;

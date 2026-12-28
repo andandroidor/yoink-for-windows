@@ -1,5 +1,6 @@
 #include "app.h"
 #include "i18n.h"
+#include "web_image.h"
 #include "../resource.h"
 #include <gdiplus.h>
 #include <algorithm>
@@ -114,7 +115,11 @@ public:
     HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* obj, DWORD keys, POINTL, DWORD* effect) override {
         bool hasFiles = DataObjectHasFormat(obj, CF_HDROP);
         bool hasText = DataObjectHasFormat(obj, CF_UNICODETEXT) || DataObjectHasFormat(obj, CF_TEXT);
-        acceptEffect = (hasFiles || hasText) ? EffectFromKeys(keys) : DROPEFFECT_NONE;
+        bool hasWebImage = HasWebImageFormat(obj);
+        // 网页图片只能复制，不产生移动语义；本地文件与文本保持原有 Shift 行为
+        acceptEffect = (hasFiles || hasText || hasWebImage)
+                     ? (hasWebImage ? DROPEFFECT_COPY : EffectFromKeys(keys))
+                     : DROPEFFECT_NONE;
         *effect = acceptEffect;
         return S_OK;
     }
@@ -145,6 +150,11 @@ public:
         if (!paths.empty()) {
             ShelfAddPaths(paths);
             *effect = EffectFromKeys(keys);
+            return S_OK;
+        }
+        // 网页图片：URL 异步下载 / 位图编码，落盘后复用文件条目流程
+        if (HandleWebImageDrop(obj)) {
+            *effect = DROPEFFECT_COPY;
             return S_OK;
         }
         wstring text;
@@ -1039,18 +1049,50 @@ void ShelfRename(int index) {
     InvalidateRect(g_app.hwndMain, nullptr, FALSE);
 }
 
+// 判断这次拖放是否真的「拖出暂存区并松开鼠标放下」：
+// SHDoDragDrop 同步返回即鼠标已抬起；还需排除 ESC 取消、未放置以及又放回暂存区的情况
+static bool DragOutSucceeded(HRESULT dropHr, DWORD effect) {
+    if (dropHr != DRAGDROP_S_DROP || effect == DROPEFFECT_NONE) return false;
+    POINT pt{};
+    RECT rc{};
+    if (GetCursorPos(&pt) && g_app.hwndMain && IsWindow(g_app.hwndMain) &&
+        GetWindowRect(g_app.hwndMain, &rc) && PtInRect(&rc, pt)) {
+        return false; // 松手位置仍在暂存区内，未真正拖出
+    }
+    return true;
+}
+
+// 按内容/路径定位条目并移除：拖出期间列表可能被其他异步操作改变，不能直接使用旧索引
+static void RemoveShelfItemByIdentity(const ShelfItem& item) {
+    for (size_t i = 0; i < g_app.items.size(); ++i) {
+        const ShelfItem& cur = g_app.items[i];
+        if (cur.kind != item.kind) continue;
+        bool same = false;
+        if (item.kind == ShelfItemKind::Text) {
+            same = cur.textContent == item.textContent;
+        } else {
+            same = cur.paths.size() == item.paths.size();
+            for (size_t j = 0; same && j < item.paths.size(); ++j)
+                same = NormalizePath(cur.paths[j]) == NormalizePath(item.paths[j]);
+        }
+        if (same) { ShelfRemoveItem(static_cast<int>(i)); return; }
+    }
+}
+
 void ShelfDragOut(int index, DWORD keyState) {
     if (index < 0 || index >= static_cast<int>(g_app.items.size())) return;
     ShelfItem item = g_app.items[index];
+    bool keep = g_app.settings.keepItemAfterDragOut;
     if (item.kind == ShelfItemKind::Text) {
         // 纯文本条目：以 CF_UNICODETEXT 拖出，目标决定放置；文本始终为复制语义
         ShelfTextDataObject dataObj(item.textContent);
         DWORD allowed = DROPEFFECT_COPY;
         (void)keyState;
-        if (!g_app.settings.keepItemAfterDragOut) ShelfRemoveItem(index);
         DWORD effect = DROPEFFECT_NONE;
         HRESULT dropHr = SHDoDragDrop(g_app.hwndMain, &dataObj, nullptr, allowed, &effect);
         DebugLog("SHDoDragDrop(text) hr=0x%08X effect=%u", static_cast<unsigned>(dropHr), effect);
+        // SHDoDragDrop 同步返回即拖放结束（鼠标抬起）；仅在真正拖出暂存区并放下后移除
+        if (!keep && DragOutSucceeded(dropHr, effect)) RemoveShelfItemByIdentity(item);
         return;
     }
     vector<PIDLIST_ABSOLUTE> pidls;
@@ -1101,11 +1143,9 @@ void ShelfDragOut(int index, DWORD keyState) {
     }
 
     // 不再限制为「仅复制」：全部效果放开，由目标程序决定复制/移动/链接；
-    // 勾选保留时按「拖出成功后路径失效则移除条目」判定，不勾选则开始拖动即移除。
+    // 勾选保留时按「拖出成功后路径失效则移除条目」判定，不勾选则在拖放结束（鼠标抬起）后移除。
     (void)keyState;
     DWORD allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
-    bool keep = g_app.settings.keepItemAfterDragOut;
-    if (!keep) ShelfRemoveItem(index);
 
     DWORD effect = DROPEFFECT_NONE;
     // pDropSource 传 nullptr 使用 Shell 内置拖放源，显示大缩略图与「复制到/移动到 XXX」提示
@@ -1117,22 +1157,16 @@ void ShelfDragOut(int index, DWORD keyState) {
     if (parentPidl) ILFree(parentPidl);
     for (auto pidl : pidls) ILFree(pidl);
 
-    // 降级策略：拖出结束后若路径失效则移除条目
-    if (keep && dropHr == DRAGDROP_S_DROP) {
+    // 不勾选保留：真正拖出暂存区并松开鼠标放下后才移除条目
+    if (!keep) {
+        if (DragOutSucceeded(dropHr, effect)) RemoveShelfItemByIdentity(item);
+    } else if (dropHr == DRAGDROP_S_DROP) {
+        // 降级策略：拖出结束后若路径失效则移除条目
         bool invalid = false;
         for (const auto& p : item.paths) {
             if (!PathExists(p)) { invalid = true; break; }
         }
-        if (invalid) {
-            // 按规范化路径定位当前条目，避免索引漂移
-            for (size_t i = 0; i < g_app.items.size(); ++i) {
-                if (g_app.items[i].paths.size() == item.paths.size() &&
-                    NormalizePath(g_app.items[i].paths[0]) == NormalizePath(item.paths[0])) {
-                    ShelfRemoveItem(static_cast<int>(i));
-                    break;
-                }
-            }
-        }
+        if (invalid) RemoveShelfItemByIdentity(item);
     }
 }
 

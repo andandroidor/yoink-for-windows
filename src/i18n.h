@@ -32,9 +32,15 @@ namespace fdrag {
     X(DockRightBottom, L"屏幕右侧，偏下", L"Right of screen, bottom") \
     X(SectionShelfWidth, L"暂存区宽度", L"Shelf width") \
     X(SectionEdgeMargin, L"暂存区距离屏幕边缘宽度", L"Distance from screen edge") \
-    X(KeepAfterDragOut, L"从暂存区移出后保留条目（不勾选则开始拖拽时就移除）", \
-      L"Keep item after dragging out (uncheck to remove when drag starts)") \
+    X(KeepAfterDragOut, L"从暂存区移出后保留条目", \
+      L"Keep item after dragging out (uncheck to remove after dropping outside the shelf)") \
     X(GroupMultipleFiles, L"多个文件合并为一组", L"Group multiple files") \
+    X(SectionCache, L"图片缓存", L"Image cache") \
+    X(CacheSizeFmt, L"缓存大小：%s", L"Cache size: %s") \
+    X(CacheCleanableFmt, L"可清理：%s", L"Cleanable: %s") \
+    X(ClearCache, L"清理缓存", L"Clear cache") \
+    X(CacheClearedFmt, L"已清理 %s", L"Cleared %s") \
+    X(CacheNothingToClean, L"暂无可清理的缓存", L"No cache to clean") \
     X(VersionFmt, L"版本 %s", L"Version %s") \
     X(CheckUpdate, L"检查更新", L"Check for updates") \
     X(CheckingButton, L"检查中…", L"Checking…") \

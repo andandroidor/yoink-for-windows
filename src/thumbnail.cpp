@@ -30,6 +30,7 @@ static std::mutex g_mtx;
 static std::condition_variable g_cv;
 static std::deque<std::wstring> g_queue;
 static std::unordered_set<std::wstring> g_queued;
+static std::unordered_set<std::wstring> g_invalidated; // 占位文件已被替换，丢弃其旧缩略图
 static std::unordered_map<std::wstring, std::shared_ptr<ThumbData>> g_ready;
 static std::unordered_map<std::wstring, std::shared_ptr<ThumbData>> g_cache; // UI 线程读取
 static bool g_stop = true;
@@ -102,11 +103,14 @@ static void Worker() {
                  data ? 1 : 0, data ? data->width : 0, data ? data->height : 0,
                  WideToUtf8(path).c_str());
         if (data) {
+            bool stale = false;
             {
                 std::lock_guard<std::mutex> lk(g_mtx);
-                g_ready[path] = std::move(data);
+                stale = g_invalidated.count(path) != 0;
+                if (!stale) g_ready[path] = std::move(data);
             }
-            if (g_app.hwndMain) PostMessageW(g_app.hwndMain, WM_APP_THUMB_READY, 0, 0);
+            if (!stale && g_app.hwndMain)
+                PostMessageW(g_app.hwndMain, WM_APP_THUMB_READY, 0, 0);
         }
     }
     OleUninitialize();
@@ -119,6 +123,7 @@ bool StartThumbnailLoader() {
         g_stop = false;
         g_queue.clear();
         g_queued.clear();
+        g_invalidated.clear();
         g_ready.clear();
     }
     try {
@@ -141,6 +146,7 @@ void StopThumbnailLoader() {
     std::lock_guard<std::mutex> lk(g_mtx);
     g_queue.clear();
     g_queued.clear();
+    g_invalidated.clear();
     g_ready.clear();
     g_cache.clear();
 }
@@ -150,11 +156,21 @@ void RequestThumbnail(const std::wstring& raw) {
     if (path.empty()) return;
     {
         std::lock_guard<std::mutex> lk(g_mtx);
+        g_invalidated.erase(path);
         if (g_stop || g_cache.count(path) || g_queued.count(path)) return;
         g_queued.insert(path);
         g_queue.push_back(path);
     }
     g_cv.notify_one();
+}
+
+void InvalidateThumbnail(const std::wstring& raw) {
+    std::wstring path = NormalizePath(raw);
+    if (path.empty()) return;
+    std::lock_guard<std::mutex> lk(g_mtx);
+    g_cache.erase(path);
+    g_ready.erase(path);
+    g_invalidated.insert(path);
 }
 
 void RequestThumbnailsForAllItems() {
