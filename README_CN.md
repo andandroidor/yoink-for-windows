@@ -14,11 +14,18 @@ Windows 原生文件暂存区工具：拖放文件时在屏幕边缘弹出窄条
 - **网页图片暂存**：从浏览器拖入网页图片时，解析 `HTML Format` / `text/html` / `text/uri-list` / 图片直链并后台异步下载（支持 `data:image` 内联图片；无可用地址时回退到 `CF_DIBV5` / `CF_DIB` / `CF_BITMAP` 位图编码 PNG），保存到 `%LOCALAPPDATA%\YoinkForWindows\Images\`，按普通文件条目展示，可复制、重命名、打开所在位置或再拖出；松手瞬间先显示「下载中…」占位卡片，下载完成后自动原地替换为真实图片，失败则降级为 URL 文本卡片。多张图片合并为一组条目。
 - **文字片段暂存**：支持从浏览器、编辑器、Office 等来源拖入纯文本（`CF_UNICODETEXT` / `CF_TEXT`，忽略 HTML/RTF），以不落盘的纯文本卡片展示，可复制文本或再拖出到编辑器/网页。
 - **高清缩略图**：后台线程通过 `IShellItemImageFactory` 获取 256px 内容缩略图，GDI+ 高质量缩放并等比留白；图标回退到 `SHIL_JUMBO`，对透明留白过多的图标自动裁剪放大。
-- **拖出集成 Shell**：使用 `SHCreateDataObject` + `SHDoDragDrop` 配合系统内置拖放源，保留「复制到 / 移动到 XXX」等原生提示。
+- **拖出集成 Shell**：使用 `SHCreateDataObject` + `SHDoDragDrop` 配合系统内置拖放源，保留「复制到 / 移动到 XXX」等原生提示；不勾选「从暂存区移出后保留条目」时，拖动过程中卡片仍可见，只有拖出暂存区并成功松手放置后才移除，取消或放回暂存区则保留。
 - **条目操作**：打开所在位置、复制文件、复制完整路径、重命名、移出暂存区；支持多文件合并为一组、滚轮滚动浏览全部条目。
 - **悬停提示**：悬停显示条目完整路径，按内容自适应宽高，自动避让屏幕边缘。
 - **主题与外观**：白天 / 夜间 / 跟随系统，圆角与图标抗锯齿，六个停靠位置（左/右 × 上/中/下），暂存区高度三档（撑满工作区 / 3 个 / 最小 1 个）。
 - **自动清理**：启动及运行期间定期检查，已删除的文件会自动从暂存区移出。
+
+## v1.0.6 更新内容
+
+- **网页图片暂存**：可直接从 Chrome/Edge/Firefox 拖入网页图片，松手瞬间显示「下载中…」占位卡片，下载完成后原地替换；无图片地址时回退到位图编码，落盘到 `Images\` 目录。
+- **图片缓存管理**：设置 →「暂存区」显示 `Images\` 缓存总大小，并提供「清理缓存」按钮，仅删除未被当前条目引用的图片。
+- **多屏跟随**：在另一块显示器发起拖放时，已显示的暂存区立即移动到当前鼠标所在显示器。
+- **拖出移除时机**：不勾选「从暂存区移出后保留条目」时，拖动过程中保留卡片，拖出暂存区并成功松手放置后才移除。
 
 ## 目录结构
 
@@ -49,7 +56,7 @@ YoinkForWindows/
 build.bat
 ```
 
-生成带版本号的 `YoinkForWindows-V<version>.exe`（版本号取自 `src/app.h` 的 `APP_VERSION`，当前为 `YoinkForWindows-V1.0.6.exe`）。
+生成带版本号的 `YoinkForWindows-V<version>.exe`（版本号取自 `src/app.h` 的 `APP_VERSION`，当前为 [![Release](https://img.shields.io/github/v/release/andandroidor/yoink-for-windows)](https://github.com/andandroidor/yoink-for-windows/releases/latest)）。
 
 ## 设置、数据存储与旧版迁移
 

@@ -16,11 +16,18 @@ Yoink For Windows is a Win32 C++17 file shelf: detect an OS drag operation, pop 
 - **Web image staging**: dragging an image from a browser extracts its URL from `HTML Format` / `text/html` / `text/uri-list` / direct image links and downloads it asynchronously (inline `data:image` supported; falls back to `CF_DIBV5` / `CF_DIB` / `CF_BITMAP` encoded as PNG when no URL is available). A "Downloading…" placeholder card appears immediately on drop and is replaced in place once the download finishes, so network latency never blocks feedback. Saved under `%LOCALAPPDATA%\YoinkForWindows\Images\` as regular file items so thumbnails, copy, rename, and drag-out work out of the box; multiple images are grouped into one item. Falls back to a URL text card if the download fails.
 - **Plain text snippets**: drag plain text from browsers, editors or Office into text cards (`CF_UNICODETEXT` / `CF_TEXT`, HTML/RTF ignored) without creating temp files; copy the text or drag it back out to editors/web pages.
 - **High-DPI thumbnails**: background STA thread using `IShellItemImageFactory` (256px) with GDI+ scaling, `SHIL_JUMBO` icon fallback, and transparent-padding crop for sparse icons.
-- **Native drag-out**: `SHCreateDataObject` + `SHDoDragDrop` with the built-in Shell drop source for "Copy to / Move to ..." feedback.
+- **Native drag-out**: `SHCreateDataObject` + `SHDoDragDrop` with the built-in Shell drop source for "Copy to / Move to ..." feedback. When "Keep item after dragging out" is unchecked, the card stays visible while dragging and is removed only after a successful drop outside the shelf (on mouse release); cancelling or dropping back onto the shelf keeps it.
 - **Item actions**: Open containing folder, Copy, Copy full path, Rename, Remove; multi-file grouping and mouse-wheel scrolling.
 - **Hover tooltip**: full path with adaptive size and screen-edge avoidance.
 - **Appearance**: Light / Dark / System theme, anti-aliased rounded corners, six dock edges, three height modes (full work area / 3 items / 1 item).
 - **Auto-prune**: missing files are removed from the shelf on startup and during periodic checks.
+
+## What's New in v1.0.6
+
+- **Web image staging**: drag images from Chrome/Edge/Firefox directly into the shelf; an instant "Downloading…" placeholder is replaced in place with the real image once downloaded, with `CF_DIB` / `CF_BITMAP` fallback and offline-safe `Images\` cache.
+- **Image cache management**: Settings → Shelf shows the total `Images\` cache size and a **Clear cache** button that safely deletes only files not referenced by current shelf items.
+- **Multi-monitor shelf**: starting a drag on a different display immediately relocates the visible shelf to the active monitor.
+- **Drag-out timing**: with "Keep item after dragging out" unchecked, items are removed only after a successful drop outside the shelf on mouse release, not when the drag begins.
 
 ## Project Structure
 
@@ -43,7 +50,7 @@ YoinkForWindows/
 
 ## Build
 
-Requires Visual Studio 2022 BuildTools (MSVC x64) and Windows SDK. `build.bat` auto-detects the latest MSVC toolset and Windows SDK via `vswhere`, so no manual path setup is needed. Run `build.bat` from the project root to produce `YoinkForWindows-V<version>.exe` (version from `APP_VERSION` in `src/app.h`, currently `YoinkForWindows-V1.0.6.exe`).
+Requires Visual Studio 2022 BuildTools (MSVC x64) and Windows SDK. `build.bat` auto-detects the latest MSVC toolset and Windows SDK via `vswhere`, so no manual path setup is needed. Run `build.bat` from the project root to produce `YoinkForWindows-V<version>.exe` (version from `APP_VERSION` in `src/app.h`, currently [![Release](https://img.shields.io/github/v/release/andandroidor/yoink-for-windows)](https://github.com/andandroidor/yoink-for-windows/releases/latest)).
 
 Optional flags: `--preview` (load sample items without writing user data), `--dark` (force dark theme in preview), `--settings` (open settings on launch), `--log` (write diagnostics to `%TEMP%\YoinkForWindows_debug.log`).
 
